@@ -19,7 +19,7 @@ try:
     pygame.init()
 except ModuleNotFoundError:
     pygame = QuietFallback()
-    LOADED_PYGAME = True
+    LOADED_PYGAME = False
 
 try:
     from tqdm import tqdm
