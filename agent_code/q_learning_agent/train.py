@@ -161,7 +161,7 @@ def end_of_round(self, last_game_state: dict, last_action: str, events: List[str
     )
 
     # Store the updated Q-table.
-    with open("my-saved-model.pt", "wb") as file:
+    with open(self.model_file, "wb") as file:
         pickle.dump(self.model, file)
 
 
