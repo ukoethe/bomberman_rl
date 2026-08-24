@@ -29,6 +29,18 @@ def setup(self):
 
     :param self: This object is passed to all callbacks and you can set arbitrary values.
     """
+
+    # Allow experiments to use a separate model file
+    # for every independent training run.
+    self.model_file = os.environ.get(
+        "BOMBERMAN_MODEL_FILE",
+        "my-saved-model.pt",
+    )
+
+    self.logger.info(
+        f"Using model file '{self.model_file}'."
+    )
+
     # Use a separate reproducible random-number generator for the agent.
     self.agent_seed = int(
         os.environ.get("BOMBERMAN_AGENT_SEED", "0")
@@ -39,13 +51,20 @@ def setup(self):
         f"Using agent random seed {self.agent_seed}."
     )
 
-    if self.train or not os.path.isfile("my-saved-model.pt"):
+    if self.train:
         self.logger.info("Setting up Q-table from scratch.")
         self.model = {}
-    else:
+
+    elif os.path.isfile(self.model_file):
         self.logger.info("Loading Q-table from saved state.")
-        with open("my-saved-model.pt", "rb") as file:
+        with open(self.model_file, "rb") as file:
             self.model = pickle.load(file)
+
+    else:
+        raise FileNotFoundError(
+            f"Cannot evaluate agent because model file "
+            f"'{self.model_file}' does not exist."
+        )
 
 
 def act(self, game_state: dict) -> str:
