@@ -7,6 +7,13 @@ import numpy as np
 
 ACTIONS = ['UP', 'RIGHT', 'DOWN', 'LEFT', 'WAIT', 'BOMB']
 
+# In task 1, only movement actions are useful.
+TASK_1_ACTIONS = ['UP', 'RIGHT', 'DOWN', 'LEFT']
+
+TASK_1_ACTION_INDICES = tuple(
+    ACTIONS.index(action) for action in TASK_1_ACTIONS
+)
+
 
 def setup(self):
     """
@@ -17,17 +24,16 @@ def setup(self):
     after this method. This separation allows you to share your trained agent
     with other students, without revealing your training code.
 
-    In this example, our model is a set of probabilities over actions
-    that are is independent of the game state.
+    Our Q-learning model is a dictionary that maps discrete game states
+    to one Q-value for each possible action.
 
     :param self: This object is passed to all callbacks and you can set arbitrary values.
     """
     if self.train or not os.path.isfile("my-saved-model.pt"):
-        self.logger.info("Setting up model from scratch.")
-        weights = np.random.rand(len(ACTIONS))
-        self.model = weights / weights.sum()
+        self.logger.info("Setting up Q-table from scratch.")
+        self.model = {}
     else:
-        self.logger.info("Loading model from saved state.")
+        self.logger.info("Loading Q-table from saved state.")
         with open("my-saved-model.pt", "rb") as file:
             self.model = pickle.load(file)
 
@@ -42,38 +48,90 @@ def act(self, game_state: dict) -> str:
     :return: The action to take as a string.
     """
     # todo Exploration vs exploitation
-    random_prob = .1
-    if self.train and random.random() < random_prob:
-        self.logger.debug("Choosing action purely at random.")
-        # 80%: walk in any direction. 10% wait. 10% bomb.
-        return np.random.choice(ACTIONS, p=[.2, .2, .2, .2, .1, .1])
+    state = state_to_features(game_state)
 
-    self.logger.debug("Querying model for action.")
-    return np.random.choice(ACTIONS, p=self.model)
+    # Add previously unseen states to the Q-table.
+    if state not in self.model:
+        self.model[state] = np.zeros(len(ACTIONS), dtype=float)
 
+    # Exploration: choose one of the task-1 actions randomly.
+    if self.train and random.random() < self.epsilon:
+        self.logger.debug("Choosing a random task-1 action.")
+        return random.choice(TASK_1_ACTIONS)
 
-def state_to_features(game_state: dict) -> np.array:
+    # Exploitation: query the current Q-values of this state.
+    self.logger.debug("Querying Q-table for action.")
+    q_values = self.model[state]
+
+    # WAIT and BOMB are excluded during task 1.
+    task_1_q_values = q_values[list(TASK_1_ACTION_INDICES)]
+
+    maximum_q_value = np.max(task_1_q_values)
+
+    # Resolve equal maximum Q-values randomly.
+    best_local_indices = np.flatnonzero(
+        np.isclose(task_1_q_values, maximum_q_value)
+    )
+
+    chosen_local_index = random.choice(
+        best_local_indices.tolist()
+    )
+
+    return TASK_1_ACTIONS[chosen_local_index]
+
+def state_to_features(game_state: dict) -> tuple | None:
     """
-    *This is not a required function, but an idea to structure your code.*
+    Convert the complete game state into a small, discrete state
+    representation for tabular Q-learning.
 
-    Converts the game state to the input of your model, i.e.
-    a feature vector.
+    The state contains:
+        - whether each neighboring tile is free
+        - the horizontal and vertical direction of the nearest coin
 
-    You can find out about the state of the game environment via game_state,
-    which is a dictionary. Consult 'get_state_for_agent' in environment.py to see
-    what it contains.
-
-    :param game_state:  A dictionary describing the current game board.
-    :return: np.array
+    :param game_state: A dictionary describing the current game board.
+    :return: A hashable tuple representing the state.
     """
-    # This is the dict before the game begins and after it ends
+    # This is the state before the game begins and after it ends.
     if game_state is None:
         return None
 
-    # For example, you could construct several channels of equal shape, ...
-    channels = []
-    channels.append(...)
-    # concatenate them as a feature tensor (they must have the same shape), ...
-    stacked_channels = np.stack(channels)
-    # and return them as a vector
-    return stacked_channels.reshape(-1)
+    field = game_state["field"]
+
+    # game_state["self"] has the structure:
+    # (name, score, bomb_available, (x, y))
+    x, y = game_state["self"][3]
+
+    # Direction order corresponds to the first four entries in ACTIONS:
+    # UP, RIGHT, DOWN, LEFT
+    neighbor_directions = [
+        (0, -1),
+        (1, 0),
+        (0, 1),
+        (-1, 0),
+    ]
+
+    free_neighbors = tuple(
+        int(field[x + dx, y + dy] == 0)
+        for dx, dy in neighbor_directions
+    )
+
+    coins = game_state["coins"]
+
+    if coins:
+        nearest_coin = min(
+            coins,
+            key=lambda coin: abs(coin[0] - x) + abs(coin[1] - y),
+        )
+
+        coin_x, coin_y = nearest_coin
+        coin_direction_x = int(np.sign(coin_x - x))
+        coin_direction_y = int(np.sign(coin_y - y))
+    else:
+        coin_direction_x = 0
+        coin_direction_y = 0
+
+    return (
+        *free_neighbors,
+        coin_direction_x,
+        coin_direction_y,
+    )

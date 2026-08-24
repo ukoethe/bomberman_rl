@@ -1,10 +1,10 @@
 from collections import namedtuple, deque
-
+import numpy as np
 import pickle
 from typing import List
 
 import events as e
-from .callbacks import state_to_features
+from .callbacks import ACTIONS, TASK_1_ACTION_INDICES, state_to_features
 
 # This is only an example!
 Transition = namedtuple('Transition',
@@ -13,6 +13,15 @@ Transition = namedtuple('Transition',
 # Hyper parameters -- DO modify
 TRANSITION_HISTORY_SIZE = 3  # keep only ... last transitions
 RECORD_ENEMY_TRANSITIONS = 1.0  # record enemy transitions with probability ...
+
+# Q-learning hyperparameters for the first baseline.
+ALPHA = 0.1
+GAMMA = 0.95
+
+# Parameters of the epsilon-greedy behavior policy.
+EPSILON_START = 1.0
+EPSILON_MIN = 0.05
+EPSILON_DECAY = 0.995
 
 # Events
 PLACEHOLDER_EVENT = "PLACEHOLDER"
@@ -30,6 +39,48 @@ def setup_training(self):
     # (s, a, r, s')
     self.transitions = deque(maxlen=TRANSITION_HISTORY_SIZE)
 
+    # Start training with full exploration
+    self.epsilon = EPSILON_START
+
+def update_q_table(self, transition: Transition) -> None:
+    """
+    Perform one tabular Q-learning update.
+
+    :param self: The agent object shared by all callbacks.
+    :param transition: A tuple containing (state, action, next_state, reward).
+    """
+    state, action, next_state, reward = transition
+
+    if state is None:
+        return
+
+    # Ensure that the current state exists in the Q-table.
+    if state not in self.model:
+        self.model[state] = np.zeros(len(ACTIONS), dtype=float)
+
+    action_index = ACTIONS.index(action)
+    current_q_value = self.model[state][action_index]
+
+    if next_state is None:
+        # No future reward is available after a terminal transition.
+        td_target = reward
+    else:
+        # The next state may not have been visited before.
+        if next_state not in self.model:
+            self.model[next_state] = np.zeros(
+                len(ACTIONS),
+                dtype=float,
+            )
+
+        next_q_values = self.model[next_state][
+            list(TASK_1_ACTION_INDICES)
+        ]
+
+        td_target = reward + GAMMA * np.max(next_q_values)
+
+    td_error = td_target - current_q_value
+
+    self.model[state][action_index] += ALPHA * td_error
 
 def game_events_occurred(self, old_game_state: dict, self_action: str, new_game_state: dict, events: List[str]):
     """
@@ -51,11 +102,23 @@ def game_events_occurred(self, old_game_state: dict, self_action: str, new_game_
     self.logger.debug(f'Encountered game event(s) {", ".join(map(repr, events))} in step {new_game_state["step"]}')
 
     # Idea: Add your own events to hand out rewards
-    if ...:
-        events.append(PLACEHOLDER_EVENT)
+    #if ...:
+        #events.append(PLACEHOLDER_EVENT)
 
     # state_to_features is defined in callbacks.py
-    self.transitions.append(Transition(state_to_features(old_game_state), self_action, state_to_features(new_game_state), reward_from_events(self, events)))
+   # Convert the framework data into one Q-learning transition.
+    transition = Transition(
+        state=state_to_features(old_game_state),
+        action=self_action,
+        next_state=state_to_features(new_game_state),
+        reward=reward_from_events(self, events),
+    )
+
+    # Keep the transition for debugging and possible later extensions.
+    self.transitions.append(transition)
+
+    # Perform the one-step Q-learning update immediately.
+    update_q_table(self, transition)
 
 
 def end_of_round(self, last_game_state: dict, last_action: str, events: List[str]):
@@ -72,28 +135,63 @@ def end_of_round(self, last_game_state: dict, last_action: str, events: List[str
     :param self: The same object that is passed to all of your callbacks.
     """
     self.logger.debug(f'Encountered event(s) {", ".join(map(repr, events))} in final step')
-    self.transitions.append(Transition(state_to_features(last_game_state), last_action, None, reward_from_events(self, events)))
 
-    # Store the model
+    # The final transition has no successor state.
+    final_transition = Transition(
+        state=state_to_features(last_game_state),
+        action=last_action,
+        next_state=None,
+        reward=reward_from_events(self, events),
+    )
+
+    self.transitions.append(final_transition)
+
+    # Learn from the final transition of the episode.
+    update_q_table(self, final_transition)
+
+    # Reduce exploration for the next round.
+    self.epsilon = max(
+        EPSILON_MIN,
+        self.epsilon * EPSILON_DECAY,
+    )
+
+    self.logger.info(
+        f"End of round: epsilon={self.epsilon:.4f}, "
+        f"known_states={len(self.model)}"
+    )
+
+    # Store the updated Q-table.
     with open("my-saved-model.pt", "wb") as file:
         pickle.dump(self.model, file)
 
 
-def reward_from_events(self, events: List[str]) -> int:
+def reward_from_events(self, events: List[str]) -> float:
     """
-    *This is not a required function, but an idea to structure your code.*
+    Calculate the learning reward from the events of one transition.
 
-    Here you can modify the rewards your agent get so as to en/discourage
-    certain behavior.
+    Several events can occur during the same step. Their individual
+    rewards are therefore added together.
+
+    :param self: The agent object shared by all callbacks.
+    :param events: Events caused during the previous game step.
+    :return: The total reward of the transition.
     """
     game_rewards = {
-        e.COIN_COLLECTED: 1,
-        e.KILLED_OPPONENT: 5,
-        PLACEHOLDER_EVENT: -.1  # idea: the custom event is bad
+        e.COIN_COLLECTED: 1.0,
+        e.INVALID_ACTION: -0.2,
+        e.MOVED_UP: -0.01,
+        e.MOVED_RIGHT: -0.01,
+        e.MOVED_DOWN: -0.01,
+        e.MOVED_LEFT: -0.01,
     }
-    reward_sum = 0
+
+    reward_sum = 0.0
+
     for event in events:
-        if event in game_rewards:
-            reward_sum += game_rewards[event]
-    self.logger.info(f"Awarded {reward_sum} for events {', '.join(events)}")
+        reward_sum += game_rewards.get(event, 0.0)
+
+    self.logger.debug(
+        f"Awarded {reward_sum} for events {', '.join(events)}"
+    )
+
     return reward_sum
