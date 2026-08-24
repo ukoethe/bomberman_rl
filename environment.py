@@ -90,6 +90,12 @@ class GenericWorld:
         for agent in self.active_agents:
             agent.start_round()
 
+        # Store the step in which each agent collects a coin.
+        self.coin_collection_steps = {
+            agent.name: []
+            for agent in self.agents
+        }
+
         self.replay = {
             'round': new_round,
             'arena': np.array(self.arena),
@@ -168,6 +174,7 @@ class GenericWorld:
 
         # Progress world elements based
         self.collect_coins()
+        self.record_coin_collection_steps()
         self.update_explosions()
         self.update_bombs()
         self.evaluate_explosions()
@@ -186,6 +193,33 @@ class GenericWorld:
                         a.update_score(s.REWARD_COIN)
                         a.add_event(e.COIN_COLLECTED)
                         a.trophies.append(Trophy.coin_trophy)
+
+    def record_coin_collection_steps(self):
+        """
+        Record the current step for every newly collected coin.
+
+        The framework already counts collected coins in
+        agent.statistics. We only add the step numbers at which
+        this count increased.
+        """
+        for agent in self.agents:
+            recorded_coins = len(
+                self.coin_collection_steps[agent.name]
+            )
+
+            collected_coins = agent.statistics.get(
+                "coins",
+                0,
+            )
+
+            newly_collected_coins = (
+                collected_coins - recorded_coins
+            )
+
+            if newly_collected_coins > 0:
+                self.coin_collection_steps[agent.name].extend(
+                    [self.step] * newly_collected_coins
+                )
 
     def update_explosions(self):
         # Progress explosions
@@ -277,7 +311,47 @@ class GenericWorld:
             a.note_stat("rounds")
         self.round_statistics[self.round_id] = {
             "steps": self.step,
-            **{key: sum(a.statistics[key] for a in self.agents) for key in ["coins", "kills", "suicides"]}
+
+            **{
+                key: sum(
+                    agent.statistics[key]
+                    for agent in self.agents
+                )
+                for key in [
+                    "coins",
+                    "kills",
+                    "suicides",
+                ]
+            },
+
+            "by_agent": {
+                agent.name: {
+                    "score": agent.score,
+                    "coins": agent.statistics.get("coins", 0),
+                    "kills": agent.statistics.get("kills", 0),
+                    "suicides": agent.statistics.get(
+                        "suicides",
+                        0,
+                    ),
+                    "crates": agent.statistics.get("crates", 0),
+                    "bombs": agent.statistics.get("bombs", 0),
+                    "moves": agent.statistics.get("moves", 0),
+                    "invalid": agent.statistics.get(
+                        "invalid",
+                        0,
+                    ),
+                    "steps": agent.statistics.get("steps", 0),
+                    "time": agent.statistics.get("time", 0.0),
+                    "decision_times": list(
+                        agent.decision_times
+                    ),
+                    "survived": not agent.dead,
+                    "coin_collection_steps": list(
+                        self.coin_collection_steps[agent.name]
+                    ),
+                }
+                for agent in self.agents
+            },
         }
 
     def time_to_stop(self):

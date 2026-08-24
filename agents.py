@@ -94,6 +94,7 @@ class Agent:
 
         self.events = None
         self.available_think_time = None
+        self.decision_times = None
 
         self.x = None
         self.y = None
@@ -124,6 +125,7 @@ class Agent:
 
         self.events = []
         self.available_think_time = self.base_timeout
+        self.decision_times = []
 
         self.bombs_left = True
 
@@ -175,9 +177,13 @@ class Agent:
 
     def wait_for_act(self):
         action, think_time = self.backend.get_with_time("act")
+
         self.note_stat("time", think_time)
+        self.decision_times.append(think_time)
         self.note_stat("steps")
+
         self.last_action = action
+
         return action, think_time
 
     def round_ended(self):
