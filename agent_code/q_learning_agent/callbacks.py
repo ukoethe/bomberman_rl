@@ -29,6 +29,16 @@ def setup(self):
 
     :param self: This object is passed to all callbacks and you can set arbitrary values.
     """
+    # Use a separate reproducible random-number generator for the agent.
+    self.agent_seed = int(
+        os.environ.get("BOMBERMAN_AGENT_SEED", "0")
+    )
+    self.random_generator = random.Random(self.agent_seed)
+
+    self.logger.info(
+        f"Using agent random seed {self.agent_seed}."
+    )
+
     if self.train or not os.path.isfile("my-saved-model.pt"):
         self.logger.info("Setting up Q-table from scratch.")
         self.model = {}
@@ -55,9 +65,9 @@ def act(self, game_state: dict) -> str:
         self.model[state] = np.zeros(len(ACTIONS), dtype=float)
 
     # Exploration: choose one of the task-1 actions randomly.
-    if self.train and random.random() < self.epsilon:
+    if self.train and self.random_generator.random() < self.epsilon:
         self.logger.debug("Choosing a random task-1 action.")
-        return random.choice(TASK_1_ACTIONS)
+        return self.random_generator.choice(TASK_1_ACTIONS)
 
     # Exploitation: query the current Q-values of this state.
     self.logger.debug("Querying Q-table for action.")
@@ -73,8 +83,8 @@ def act(self, game_state: dict) -> str:
         np.isclose(task_1_q_values, maximum_q_value)
     )
 
-    chosen_local_index = random.choice(
-        best_local_indices.tolist()
+    chosen_local_index = self.random_generator.choice(
+    best_local_indices.tolist()
     )
 
     return TASK_1_ACTIONS[chosen_local_index]
