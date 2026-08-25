@@ -1,10 +1,10 @@
 from collections import namedtuple, deque
 import numpy as np
-import pickle
 from typing import List
 
 import events as e
-from .callbacks import ACTIONS, TASK_1_ACTION_INDICES, state_to_features
+from .callbacks import ACTIONS, TASK_1_ACTION_INDICES
+from .model_io import save_checkpoint
 
 # This is only an example!
 Transition = namedtuple('Transition',
@@ -22,6 +22,8 @@ GAMMA = 0.95
 EPSILON_START = 1.0
 EPSILON_MIN = 0.05
 EPSILON_DECAY = 0.995
+
+REWARD_VERSION = "task1_baseline_v1"
 
 # Events
 PLACEHOLDER_EVENT = "PLACEHOLDER"
@@ -41,6 +43,7 @@ def setup_training(self):
 
     # Start training with full exploration
     self.epsilon = EPSILON_START
+    self.rounds_completed = 0
 
 def update_q_table(self, transition: Transition) -> None:
     """
@@ -108,9 +111,9 @@ def game_events_occurred(self, old_game_state: dict, self_action: str, new_game_
     # state_to_features is defined in callbacks.py
    # Convert the framework data into one Q-learning transition.
     transition = Transition(
-        state=state_to_features(old_game_state),
+        state=self.feature_extractor(old_game_state),
         action=self_action,
-        next_state=state_to_features(new_game_state),
+        next_state=self.feature_extractor(new_game_state),
         reward=reward_from_events(self, events),
     )
 
@@ -138,7 +141,7 @@ def end_of_round(self, last_game_state: dict, last_action: str, events: List[str
 
     # The final transition has no successor state.
     final_transition = Transition(
-        state=state_to_features(last_game_state),
+        state=self.feature_extractor(last_game_state),
         action=last_action,
         next_state=None,
         reward=reward_from_events(self, events),
@@ -155,14 +158,32 @@ def end_of_round(self, last_game_state: dict, last_action: str, events: List[str
         self.epsilon * EPSILON_DECAY,
     )
 
+    self.rounds_completed += 1
+
     self.logger.info(
-        f"End of round: epsilon={self.epsilon:.4f}, "
+        f"End of round {self.rounds_completed}: "
+        f"epsilon={self.epsilon:.4f}, "
         f"known_states={len(self.model)}"
     )
 
     # Store the updated Q-table.
-    with open(self.model_file, "wb") as file:
-        pickle.dump(self.model, file)
+    save_checkpoint(
+        file_path=self.model_file,
+        q_table=self.model,
+        feature_version=self.feature_version,
+        action_order=tuple(ACTIONS),
+        training_metadata={
+            "reward_version": REWARD_VERSION,
+            "agent_seed": self.agent_seed,
+            "rounds_completed": self.rounds_completed,
+            "alpha": ALPHA,
+            "gamma": GAMMA,
+            "epsilon_start": EPSILON_START,
+            "epsilon_min": EPSILON_MIN,
+            "epsilon_decay": EPSILON_DECAY,
+            "epsilon_current": self.epsilon,
+        },
+    )
 
 
 def reward_from_events(self, events: List[str]) -> float:

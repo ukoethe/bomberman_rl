@@ -1,5 +1,9 @@
 import os
-import pickle
+from .features import (
+    DEFAULT_FEATURE_VERSION,
+    get_feature_extractor,
+)
+from .model_io import load_checkpoint
 import random
 
 import numpy as np
@@ -51,21 +55,69 @@ def setup(self):
         f"Using agent random seed {self.agent_seed}."
     )
 
+    configured_feature_version = os.environ.get(
+        "BOMBERMAN_FEATURE_VERSION"
+    )
+
     if self.train:
+        # Training uses the explicitly configured feature version,
+        # or the default version if none was provided.
+        self.feature_version = (
+            configured_feature_version
+            or DEFAULT_FEATURE_VERSION
+        )
+        self.feature_extractor = get_feature_extractor(
+            self.feature_version
+        )
+
+        self.logger.info(
+            f"Training with feature version "
+            f"{self.feature_version!r}."
+        )
         self.logger.info("Setting up Q-table from scratch.")
+
         self.model = {}
+        self.checkpoint_metadata = {}
 
     elif os.path.isfile(self.model_file):
         self.logger.info("Loading Q-table from saved state.")
-        with open(self.model_file, "rb") as file:
-            self.model = pickle.load(file)
+
+        (
+            self.model,
+            self.checkpoint_metadata,
+            self.feature_version,
+            legacy_checkpoint,
+        ) = load_checkpoint(
+            file_path=self.model_file,
+            expected_action_order=tuple(ACTIONS),
+            expected_feature_version=(
+                configured_feature_version
+            ),
+            legacy_feature_version=(
+                DEFAULT_FEATURE_VERSION
+            ),
+        )
+
+        self.feature_extractor = get_feature_extractor(
+            self.feature_version
+        )
+
+        if legacy_checkpoint:
+            self.logger.warning(
+                "Loaded a legacy Q-table and assigned feature "
+                f"version {self.feature_version!r}."
+            )
+        else:
+            self.logger.info(
+                f"Loaded checkpoint with feature version "
+                f"{self.feature_version!r}."
+            )
 
     else:
         raise FileNotFoundError(
             f"Cannot evaluate agent because model file "
             f"'{self.model_file}' does not exist."
         )
-
 
 def act(self, game_state: dict) -> str:
     """
@@ -77,7 +129,7 @@ def act(self, game_state: dict) -> str:
     :return: The action to take as a string.
     """
     # todo Exploration vs exploitation
-    state = state_to_features(game_state)
+    state = self.feature_extractor(game_state)
 
     # Add previously unseen states to the Q-table.
     if state not in self.model:
@@ -107,60 +159,3 @@ def act(self, game_state: dict) -> str:
     )
 
     return TASK_1_ACTIONS[chosen_local_index]
-
-def state_to_features(game_state: dict) -> tuple | None:
-    """
-    Convert the complete game state into a small, discrete state
-    representation for tabular Q-learning.
-
-    The state contains:
-        - whether each neighboring tile is free
-        - the horizontal and vertical direction of the nearest coin
-
-    :param game_state: A dictionary describing the current game board.
-    :return: A hashable tuple representing the state.
-    """
-    # This is the state before the game begins and after it ends.
-    if game_state is None:
-        return None
-
-    field = game_state["field"]
-
-    # game_state["self"] has the structure:
-    # (name, score, bomb_available, (x, y))
-    x, y = game_state["self"][3]
-
-    # Direction order corresponds to the first four entries in ACTIONS:
-    # UP, RIGHT, DOWN, LEFT
-    neighbor_directions = [
-        (0, -1),
-        (1, 0),
-        (0, 1),
-        (-1, 0),
-    ]
-
-    free_neighbors = tuple(
-        int(field[x + dx, y + dy] == 0)
-        for dx, dy in neighbor_directions
-    )
-
-    coins = game_state["coins"]
-
-    if coins:
-        nearest_coin = min(
-            coins,
-            key=lambda coin: abs(coin[0] - x) + abs(coin[1] - y),
-        )
-
-        coin_x, coin_y = nearest_coin
-        coin_direction_x = int(np.sign(coin_x - x))
-        coin_direction_y = int(np.sign(coin_y - y))
-    else:
-        coin_direction_x = 0
-        coin_direction_y = 0
-
-    return (
-        *free_neighbors,
-        coin_direction_x,
-        coin_direction_y,
-    )
