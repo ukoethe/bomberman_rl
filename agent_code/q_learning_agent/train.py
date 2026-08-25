@@ -1,10 +1,15 @@
 from collections import namedtuple, deque
+import os
 import numpy as np
 from typing import List
 
-import events as e
 from .callbacks import ACTIONS, TASK_1_ACTION_INDICES
 from .model_io import save_checkpoint
+from .rewards import (
+    DEFAULT_REWARD_VERSION,
+    RewardResult,
+    get_reward_function,
+)
 
 # This is only an example!
 Transition = namedtuple('Transition',
@@ -23,11 +28,6 @@ EPSILON_START = 1.0
 EPSILON_MIN = 0.05
 EPSILON_DECAY = 0.995
 
-REWARD_VERSION = "task1_baseline_v1"
-
-# Events
-PLACEHOLDER_EVENT = "PLACEHOLDER"
-
 
 def setup_training(self):
     """
@@ -44,6 +44,23 @@ def setup_training(self):
     # Start training with full exploration
     self.epsilon = EPSILON_START
     self.rounds_completed = 0
+
+    configured_reward_version = os.environ.get(
+        "BOMBERMAN_REWARD_VERSION"
+    )
+
+    self.reward_version = (
+        configured_reward_version
+        or DEFAULT_REWARD_VERSION
+    )
+    self.reward_function = get_reward_function(
+        self.reward_version
+    )
+
+    self.logger.info(
+        f"Training with reward version "
+        f"{self.reward_version!r}."
+    )
 
 def update_q_table(self, transition: Transition) -> None:
     """
@@ -104,19 +121,22 @@ def game_events_occurred(self, old_game_state: dict, self_action: str, new_game_
     """
     self.logger.debug(f'Encountered game event(s) {", ".join(map(repr, events))} in step {new_game_state["step"]}')
 
-    # Idea: Add your own events to hand out rewards
-    #if ...:
-        #events.append(PLACEHOLDER_EVENT)
-
     # state_to_features is defined in callbacks.py
-   # Convert the framework data into one Q-learning transition.
+    # Convert the framework data into one Q-learning transition.
+    reward_result = calculate_reward(
+        self,
+        old_game_state,
+        self_action,
+        new_game_state,
+        events,
+    )
+
     transition = Transition(
         state=self.feature_extractor(old_game_state),
         action=self_action,
         next_state=self.feature_extractor(new_game_state),
-        reward=reward_from_events(self, events),
+        reward=reward_result.total,
     )
-
     # Keep the transition for debugging and possible later extensions.
     self.transitions.append(transition)
 
@@ -140,11 +160,19 @@ def end_of_round(self, last_game_state: dict, last_action: str, events: List[str
     self.logger.debug(f'Encountered event(s) {", ".join(map(repr, events))} in final step')
 
     # The final transition has no successor state.
+    reward_result = calculate_reward(
+        self,
+        last_game_state,
+        last_action,
+        None,
+        events,
+    )
+
     final_transition = Transition(
         state=self.feature_extractor(last_game_state),
         action=last_action,
         next_state=None,
-        reward=reward_from_events(self, events),
+        reward=reward_result.total,
     )
 
     self.transitions.append(final_transition)
@@ -173,7 +201,7 @@ def end_of_round(self, last_game_state: dict, last_action: str, events: List[str
         feature_version=self.feature_version,
         action_order=tuple(ACTIONS),
         training_metadata={
-            "reward_version": REWARD_VERSION,
+            "reward_version": self.reward_version,
             "agent_seed": self.agent_seed,
             "rounds_completed": self.rounds_completed,
             "alpha": ALPHA,
@@ -186,33 +214,26 @@ def end_of_round(self, last_game_state: dict, last_action: str, events: List[str
     )
 
 
-def reward_from_events(self, events: List[str]) -> float:
+def calculate_reward(
+    self,
+    old_game_state: dict | None,
+    action: str | None,
+    new_game_state: dict | None,
+    events: List[str],
+) -> RewardResult:
     """
-    Calculate the learning reward from the events of one transition.
-
-    Several events can occur during the same step. Their individual
-    rewards are therefore added together.
-
-    :param self: The agent object shared by all callbacks.
-    :param events: Events caused during the previous game step.
-    :return: The total reward of the transition.
+    Calculate one versioned reward and retain its contributions.
     """
-    game_rewards = {
-        e.COIN_COLLECTED: 1.0,
-        e.INVALID_ACTION: -0.2,
-        e.MOVED_UP: -0.01,
-        e.MOVED_RIGHT: -0.01,
-        e.MOVED_DOWN: -0.01,
-        e.MOVED_LEFT: -0.01,
-    }
-
-    reward_sum = 0.0
-
-    for event in events:
-        reward_sum += game_rewards.get(event, 0.0)
-
-    self.logger.debug(
-        f"Awarded {reward_sum} for events {', '.join(events)}"
+    reward_result = self.reward_function(
+        old_game_state,
+        action,
+        new_game_state,
+        list(events),
     )
 
-    return reward_sum
+    self.logger.debug(
+        f"Awarded {reward_result.total} for events "
+        f"{', '.join(event for event, _ in reward_result.contributions)}"
+    )
+
+    return reward_result

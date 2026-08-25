@@ -487,6 +487,9 @@ def run_training_runs(
         environment["BOMBERMAN_FEATURE_VERSION"] = configuration[
             "feature_version"
         ]
+        environment["BOMBERMAN_REWARD_VERSION"] = configuration[
+            "reward_version"
+        ]
 
         command = [
             sys.executable,
