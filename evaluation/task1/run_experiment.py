@@ -23,11 +23,19 @@ def parse_arguments():
     parser = ArgumentParser(
         description="Run a controlled Task 1 multi-seed experiment."
     )
+
     parser.add_argument(
         "config",
         type=Path,
         help="Path to the experiment JSON configuration.",
     )
+
+    parser.add_argument(
+        "--validate-only",
+        action="store_true",
+        help="Validate and display the experiment without running it.",
+    )
+
     return parser.parse_args()
 
 
@@ -85,28 +93,59 @@ def require_positive_integer(configuration: dict, name: str) -> int:
     return value
 
 
-def require_seed_list(configuration: dict, name: str) -> tuple[int, ...]:
-    """Return a non-empty list of unique, non-negative seeds."""
-    seeds = configuration.get(name)
+def require_seed_runs(
+    configuration: dict,
+    section_name: str,
+) -> tuple[tuple[int, int], ...]:
+    """Return validated pairs of world and agent seeds."""
+    runs = configuration.get("runs")
 
-    if not isinstance(seeds, list) or not seeds:
-        raise ValueError(f"'{name}' must be a non-empty list.")
+    if not isinstance(runs, list) or not runs:
+        raise ValueError(
+            f"'{section_name}.runs' must be a non-empty list."
+        )
 
-    for seed in seeds:
-        if (
-            isinstance(seed, bool)
-            or not isinstance(seed, int)
-            or seed < 0
-        ):
+    seed_pairs = []
+
+    for index, seed_run in enumerate(runs):
+        location = f"{section_name}.runs[{index}]"
+
+        if not isinstance(seed_run, dict):
             raise ValueError(
-                f"Every seed in '{name}' must be a non-negative integer."
+                f"'{location}' must be a JSON object."
             )
 
-    if len(seeds) != len(set(seeds)):
-        raise ValueError(f"'{name}' must not contain duplicate seeds.")
+        values = {}
 
-    return tuple(seeds)
+        for seed_name in ("world_seed", "agent_seed"):
+            seed = seed_run.get(seed_name)
 
+            if (
+                isinstance(seed, bool)
+                or not isinstance(seed, int)
+                or seed < 0
+            ):
+                raise ValueError(
+                    f"'{location}.{seed_name}' must be a "
+                    "non-negative integer."
+                )
+
+            values[seed_name] = seed
+
+        seed_pair = (
+            values["world_seed"],
+            values["agent_seed"],
+        )
+
+        if seed_pair in seed_pairs:
+            raise ValueError(
+                f"Duplicate seed pair in '{section_name}.runs': "
+                f"{seed_pair}"
+            )
+
+        seed_pairs.append(seed_pair)
+
+    return tuple(seed_pairs)
 
 def validate_configuration(configuration: dict) -> None:
     """Validate the parts required for a controlled experiment."""
@@ -133,17 +172,33 @@ def validate_configuration(configuration: dict) -> None:
     evaluation = require_section(configuration, "evaluation")
 
     require_positive_integer(training, "rounds")
-    training_seeds = require_seed_list(training, "seeds")
-
+    training_seed_pairs = require_seed_runs(
+    training,
+    "training",
+)
     require_non_empty_string(evaluation, "seed_set")
     require_positive_integer(evaluation, "rounds_per_seed")
-    evaluation_seeds = require_seed_list(evaluation, "seeds")
+    evaluation_seed_pairs = require_seed_runs(
+    evaluation,
+    "evaluation",
+)
+    training_world_seeds = {
+        world_seed
+        for world_seed, _ in training_seed_pairs
+    }
+    evaluation_world_seeds = {
+        world_seed
+        for world_seed, _ in evaluation_seed_pairs
+    }
 
-    overlapping_seeds = set(training_seeds) & set(evaluation_seeds)
-    if overlapping_seeds:
+    overlapping_world_seeds = (
+        training_world_seeds & evaluation_world_seeds
+    )
+
+    if overlapping_world_seeds:
         raise ValueError(
-            "Training and evaluation seeds must be disjoint. "
-            f"Overlap: {sorted(overlapping_seeds)}"
+            "Training and evaluation world seeds must be disjoint. "
+            f"Overlap: {sorted(overlapping_world_seeds)}"
         )
 
 
@@ -152,8 +207,8 @@ def print_experiment_plan(configuration: dict) -> None:
     training = configuration["training"]
     evaluation = configuration["evaluation"]
 
-    number_of_models = len(training["seeds"])
-    evaluations_per_model = len(evaluation["seeds"])
+    number_of_models = len(training["runs"])
+    evaluations_per_model = len(evaluation["runs"])
 
     total_training_rounds = number_of_models * training["rounds"]
     total_evaluation_runs = number_of_models * evaluations_per_model
@@ -169,11 +224,41 @@ def print_experiment_plan(configuration: dict) -> None:
     )
     print(f"Feature version: {configuration['feature_version']}")
     print(f"Reward version: {configuration['reward_version']}")
+
+    print("Training seed pairs:")
+    for seed_run in training["runs"]:
+        print(
+            f"  world={seed_run['world_seed']}, "
+            f"agent={seed_run['agent_seed']}"
+        )
+
+    print("Evaluation seed pairs:")
+    for seed_run in evaluation["runs"]:
+        print(
+            f"  world={seed_run['world_seed']}, "
+            f"agent={seed_run['agent_seed']}"
+        )
+
     print(f"Training models: {number_of_models}")
     print(f"Total training rounds: {total_training_rounds}")
     print(f"Evaluations per model: {evaluations_per_model}")
     print(f"Total evaluation runs: {total_evaluation_runs}")
     print(f"Total evaluation rounds: {total_evaluation_rounds}")
+
+def training_run_id(seed_run: dict) -> str:
+    """Return the stable identifier of one training seed pair."""
+    return (
+        f"train_w{seed_run['world_seed']}_"
+        f"a{seed_run['agent_seed']}"
+    )
+
+
+def evaluation_run_id(seed_run: dict) -> str:
+    """Return the stable identifier of one evaluation seed pair."""
+    return (
+        f"eval_w{seed_run['world_seed']}_"
+        f"a{seed_run['agent_seed']}"
+    )
 
 def get_clean_git_commit(repository_root: Path) -> str:
     """Return the current commit and require a clean repository."""
@@ -213,26 +298,37 @@ def build_experiment_index(
     """Build the machine-readable index of experiment artifacts."""
     runs = []
 
-    for training_seed in configuration["training"]["seeds"]:
+    for training_run in configuration["training"]["runs"]:
+        training_identifier = training_run_id(training_run)
         evaluations = []
 
-        for evaluation_seed in configuration["evaluation"]["seeds"]:
+        for evaluation_run in configuration["evaluation"]["runs"]:
+            evaluation_identifier = evaluation_run_id(
+                evaluation_run
+            )
+
             evaluations.append(
                 {
-                    "evaluation_seed": evaluation_seed,
+                    "evaluation_world_seed": (
+                        evaluation_run["world_seed"]
+                    ),
+                    "evaluation_agent_seed": (
+                        evaluation_run["agent_seed"]
+                    ),
                     "results": (
-                        f"evaluation/train_seed_{training_seed}/"
-                        f"eval_seed_{evaluation_seed}.json"
+                        f"evaluation/{training_identifier}/"
+                        f"{evaluation_identifier}.json"
                     ),
                 }
             )
 
         runs.append(
             {
-                "training_seed": training_seed,
-                "model": f"models/train_seed_{training_seed}.pt",
+                "training_world_seed": training_run["world_seed"],
+                "training_agent_seed": training_run["agent_seed"],
+                "model": f"models/{training_identifier}.pt",
                 "training_results": (
-                    f"training/train_seed_{training_seed}.json"
+                    f"training/{training_identifier}.json"
                 ),
                 "evaluations": evaluations,
             }
@@ -294,7 +390,7 @@ def prepare_experiment_directory(
 def verify_training_checkpoint(
     model_file: Path,
     configuration: dict,
-    training_seed: int,
+    training_agent_seed: int,
     repository_root: Path,
 ) -> None:
     """Verify that a trained checkpoint matches its experiment config."""
@@ -325,10 +421,10 @@ def verify_training_checkpoint(
         )
 
     saved_agent_seed = metadata.get("agent_seed")
-    if saved_agent_seed != training_seed:
+    if saved_agent_seed != training_agent_seed:
         raise RuntimeError(
             "Agent-seed mismatch:\n"
-            f"  configured: {training_seed}\n"
+            f"  configured: {training_agent_seed}\n"
             f"  checkpoint: {saved_agent_seed}"
         )
 
@@ -356,30 +452,37 @@ def run_training_runs(
     repository_root: Path,
     experiment_directory: Path,
 ) -> None:
-    """Train one independent model for every configured training seed."""
+    """Train one independent model for every training seed pair."""
     training = configuration["training"]
-    training_seeds = training["seeds"]
+    training_runs = training["runs"]
 
-    for run_number, seed in enumerate(training_seeds, start=1):
+    for run_number, training_run in enumerate(
+        training_runs,
+        start=1,
+    ):
+        world_seed = training_run["world_seed"]
+        agent_seed = training_run["agent_seed"]
+        run_identifier = training_run_id(training_run)
+
         model_file = (
             experiment_directory
             / "models"
-            / f"train_seed_{seed}.pt"
+            / f"{run_identifier}.pt"
         )
         statistics_file = (
             experiment_directory
             / "training"
-            / f"train_seed_{seed}.json"
+            / f"{run_identifier}.json"
         )
         log_directory = (
             experiment_directory
             / "logs"
-            / f"train_seed_{seed}"
+            / run_identifier
         )
         log_directory.mkdir()
 
         environment = os.environ.copy()
-        environment["BOMBERMAN_AGENT_SEED"] = str(seed)
+        environment["BOMBERMAN_AGENT_SEED"] = str(agent_seed)
         environment["BOMBERMAN_MODEL_FILE"] = str(model_file)
         environment["BOMBERMAN_FEATURE_VERSION"] = configuration[
             "feature_version"
@@ -398,7 +501,7 @@ def run_training_runs(
             "--n-rounds",
             str(training["rounds"]),
             "--seed",
-            str(seed),
+            str(world_seed),
             "--no-gui",
             "--save-stats",
             str(statistics_file),
@@ -408,8 +511,8 @@ def run_training_runs(
 
         print()
         print(
-            f"Training run {run_number}/{len(training_seeds)} "
-            f"with seed {seed}"
+            f"Training run {run_number}/{len(training_runs)}: "
+            f"world seed {world_seed}, agent seed {agent_seed}"
         )
         print(f"Model: {model_file}")
 
@@ -422,7 +525,9 @@ def run_training_runs(
             )
         except subprocess.CalledProcessError as error:
             raise RuntimeError(
-                f"Training failed for seed {seed}."
+                "Training failed for "
+                f"world seed {world_seed} and "
+                f"agent seed {agent_seed}."
             ) from error
 
         if not model_file.is_file():
@@ -439,30 +544,37 @@ def run_training_runs(
         verify_training_checkpoint(
             model_file=model_file,
             configuration=configuration,
-            training_seed=seed,
+            training_agent_seed=agent_seed,
             repository_root=repository_root,
         )
 
-        print(f"Training seed {seed} completed successfully.")
+        print(
+            "Training completed successfully for "
+            f"world seed {world_seed} and agent seed {agent_seed}."
+        )
 
 def run_evaluation_runs(
     configuration: dict,
     repository_root: Path,
     experiment_directory: Path,
 ) -> None:
-    """Evaluate every trained model on every evaluation seed."""
-    training_seeds = configuration["training"]["seeds"]
+    """Evaluate every model on every evaluation seed pair."""
+    training_runs = configuration["training"]["runs"]
     evaluation = configuration["evaluation"]
-    evaluation_seeds = evaluation["seeds"]
+    evaluation_runs = evaluation["runs"]
 
-    total_runs = len(training_seeds) * len(evaluation_seeds)
+    total_runs = len(training_runs) * len(evaluation_runs)
     run_number = 0
 
-    for training_seed in training_seeds:
+    for training_run in training_runs:
+        training_world_seed = training_run["world_seed"]
+        training_agent_seed = training_run["agent_seed"]
+        training_identifier = training_run_id(training_run)
+
         model_file = (
             experiment_directory
             / "models"
-            / f"train_seed_{training_seed}.pt"
+            / f"{training_identifier}.pt"
         )
 
         if not model_file.is_file():
@@ -473,28 +585,36 @@ def run_evaluation_runs(
         model_evaluation_directory = (
             experiment_directory
             / "evaluation"
-            / f"train_seed_{training_seed}"
+            / training_identifier
         )
         model_evaluation_directory.mkdir()
 
-        for evaluation_seed in evaluation_seeds:
+        for evaluation_run in evaluation_runs:
             run_number += 1
+
+            evaluation_world_seed = evaluation_run["world_seed"]
+            evaluation_agent_seed = evaluation_run["agent_seed"]
+            evaluation_identifier = evaluation_run_id(
+                evaluation_run
+            )
 
             statistics_file = (
                 model_evaluation_directory
-                / f"eval_seed_{evaluation_seed}.json"
+                / f"{evaluation_identifier}.json"
             )
 
             log_directory = (
                 experiment_directory
                 / "logs"
-                / f"train_seed_{training_seed}"
-                / f"eval_seed_{evaluation_seed}"
+                / training_identifier
+                / evaluation_identifier
             )
             log_directory.mkdir(parents=True)
 
             environment = os.environ.copy()
-            environment["BOMBERMAN_AGENT_SEED"] = str(evaluation_seed)
+            environment["BOMBERMAN_AGENT_SEED"] = str(
+                evaluation_agent_seed
+            )
             environment["BOMBERMAN_MODEL_FILE"] = str(model_file)
             environment["BOMBERMAN_FEATURE_VERSION"] = configuration[
                 "feature_version"
@@ -513,7 +633,7 @@ def run_evaluation_runs(
                 "--n-rounds",
                 str(evaluation["rounds_per_seed"]),
                 "--seed",
-                str(evaluation_seed),
+                str(evaluation_world_seed),
                 "--no-gui",
                 "--save-stats",
                 str(statistics_file),
@@ -524,8 +644,10 @@ def run_evaluation_runs(
             print()
             print(
                 f"Evaluation run {run_number}/{total_runs}: "
-                f"training seed {training_seed}, "
-                f"evaluation seed {evaluation_seed}"
+                "training seeds "
+                f"w={training_world_seed}, a={training_agent_seed}; "
+                "evaluation seeds "
+                f"w={evaluation_world_seed}, a={evaluation_agent_seed}"
             )
 
             try:
@@ -538,8 +660,12 @@ def run_evaluation_runs(
             except subprocess.CalledProcessError as error:
                 raise RuntimeError(
                     "Evaluation failed for "
-                    f"training seed {training_seed} and "
-                    f"evaluation seed {evaluation_seed}."
+                    "training seeds "
+                    f"w={training_world_seed}, "
+                    f"a={training_agent_seed} and "
+                    "evaluation seeds "
+                    f"w={evaluation_world_seed}, "
+                    f"a={evaluation_agent_seed}."
                 ) from error
 
             if not statistics_file.is_file():
@@ -560,6 +686,13 @@ def main():
         configuration = load_configuration(args.config)
         validate_configuration(configuration)
         print_experiment_plan(configuration)
+        if args.validate_only:
+            print()
+            print(
+                "Configuration validation completed; "
+                "no experiment was started."
+            )
+            return
 
         repository_root = Path(__file__).resolve().parents[2]
         git_commit = get_clean_git_commit(repository_root)
