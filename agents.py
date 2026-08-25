@@ -187,8 +187,15 @@ class Agent:
         return action, think_time
 
     def round_ended(self):
-        self.backend.send_event("end_of_round", self.last_game_state, self.last_action, self.events)
-        self.backend.get("end_of_round")
+        """Finish one training round and return agent telemetry."""
+        self.backend.send_event(
+            "end_of_round",
+            self.last_game_state,
+            self.last_action,
+            self.events,
+        )
+
+        return self.backend.get("end_of_round")
 
     def render(self, screen, x, y):
         """Draw the agent's avatar to the screen at the given coordinates."""
