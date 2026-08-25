@@ -28,6 +28,107 @@ EPSILON_START = 1.0
 EPSILON_MIN = 0.05
 EPSILON_DECAY = 0.995
 
+# Version of the per-round training telemetry returned to the framework.
+TRAINING_METRICS_SCHEMA_VERSION = 1
+
+
+def reset_round_metrics(self) -> None:
+    """Start the compact telemetry counters for one training round."""
+    self.round_epsilon_start = self.epsilon
+    self.round_q_table_states_start = len(self.model)
+    self.round_updated_pairs_start = len(
+        self.updated_state_action_pairs
+    )
+
+    self.round_return = 0.0
+    self.round_q_updates = 0
+    self.round_td_error_abs_sum = 0.0
+    self.round_td_error_squared_sum = 0.0
+    self.round_td_error_abs_max = 0.0
+    self.round_reward_components = {}
+
+
+def record_reward_result(
+    self,
+    reward_result: RewardResult,
+) -> None:
+    """Add one reward result to the current round's telemetry."""
+    self.round_return += reward_result.total
+
+    for event, reward in reward_result.contributions:
+        component = self.round_reward_components.setdefault(
+            event,
+            {
+                "count": 0,
+                "reward_sum": 0.0,
+            },
+        )
+
+        component["count"] += 1
+        component["reward_sum"] += reward
+
+
+def record_td_error(
+    self,
+    td_error: float | None,
+) -> None:
+    """Add one completed Q-update to the current round's telemetry."""
+    if td_error is None:
+        return
+
+    absolute_td_error = abs(td_error)
+
+    self.round_q_updates += 1
+    self.round_td_error_abs_sum += absolute_td_error
+    self.round_td_error_squared_sum += td_error ** 2
+    self.round_td_error_abs_max = max(
+        self.round_td_error_abs_max,
+        absolute_td_error,
+    )
+
+
+def build_training_metrics(self) -> dict:
+    """Build one JSON-compatible summary of the completed round."""
+    reward_components = {
+        event: {
+            "count": int(component["count"]),
+            "reward_sum": float(component["reward_sum"]),
+        }
+        for event, component in sorted(
+            self.round_reward_components.items()
+        )
+    }
+
+    return {
+        "schema_version": TRAINING_METRICS_SCHEMA_VERSION,
+        "round": int(self.rounds_completed),
+        "undiscounted_return": float(self.round_return),
+        "epsilon_start": float(self.round_epsilon_start),
+        "epsilon_end": float(self.epsilon),
+        "q_updates": int(self.round_q_updates),
+        "td_error_abs_sum": float(
+            self.round_td_error_abs_sum
+        ),
+        "td_error_squared_sum": float(
+            self.round_td_error_squared_sum
+        ),
+        "td_error_abs_max": float(
+            self.round_td_error_abs_max
+        ),
+        "q_table_states": int(len(self.model)),
+        "new_q_table_states": int(
+            len(self.model) - self.round_q_table_states_start
+        ),
+        "updated_state_action_pairs": int(
+            len(self.updated_state_action_pairs)
+        ),
+        "new_updated_state_action_pairs": int(
+            len(self.updated_state_action_pairs)
+            - self.round_updated_pairs_start
+        ),
+        "reward_components": reward_components,
+    }
+
 
 def setup_training(self):
     """
@@ -44,6 +145,7 @@ def setup_training(self):
     # Start training with full exploration
     self.epsilon = EPSILON_START
     self.rounds_completed = 0
+    self.updated_state_action_pairs = set()
 
     configured_reward_version = os.environ.get(
         "BOMBERMAN_REWARD_VERSION"
@@ -57,35 +159,46 @@ def setup_training(self):
         self.reward_version
     )
 
+    reset_round_metrics(self)
+
     self.logger.info(
         f"Training with reward version "
         f"{self.reward_version!r}."
     )
 
-def update_q_table(self, transition: Transition) -> None:
+def update_q_table(
+    self,
+    transition: Transition,
+) -> float | None:
     """
     Perform one tabular Q-learning update.
 
     :param self: The agent object shared by all callbacks.
-    :param transition: A tuple containing (state, action, next_state, reward).
+    :param transition: A tuple containing
+        (state, action, next_state, reward).
     """
     state, action, next_state, reward = transition
 
     if state is None:
-        return
+        return None
 
-    # Ensure that the current state exists in the Q-table.
     if state not in self.model:
-        self.model[state] = np.zeros(len(ACTIONS), dtype=float)
+        self.model[state] = np.zeros(
+            len(ACTIONS),
+            dtype=float,
+        )
 
     action_index = ACTIONS.index(action)
     current_q_value = self.model[state][action_index]
 
+    self.updated_state_action_pairs.add(
+        (state, action_index)
+    )
+
     if next_state is None:
-        # No future reward is available after a terminal transition.
         td_target = reward
+
     else:
-        # The next state may not have been visited before.
         if next_state not in self.model:
             self.model[next_state] = np.zeros(
                 len(ACTIONS),
@@ -101,6 +214,8 @@ def update_q_table(self, transition: Transition) -> None:
     td_error = td_target - current_q_value
 
     self.model[state][action_index] += ALPHA * td_error
+
+    return float(td_error)
 
 def game_events_occurred(self, old_game_state: dict, self_action: str, new_game_state: dict, events: List[str]):
     """
@@ -131,6 +246,8 @@ def game_events_occurred(self, old_game_state: dict, self_action: str, new_game_
         events,
     )
 
+    record_reward_result(self, reward_result)
+
     transition = Transition(
         state=self.feature_extractor(old_game_state),
         action=self_action,
@@ -141,25 +258,22 @@ def game_events_occurred(self, old_game_state: dict, self_action: str, new_game_
     self.transitions.append(transition)
 
     # Perform the one-step Q-learning update immediately.
-    update_q_table(self, transition)
+    td_error = update_q_table(self, transition)
+    record_td_error(self, td_error)
 
 
-def end_of_round(self, last_game_state: dict, last_action: str, events: List[str]):
-    """
-    Called at the end of each game or when the agent died to hand out final rewards.
-    This replaces game_events_occurred in this round.
+def end_of_round(
+    self,
+    last_game_state: dict,
+    last_action: str,
+    events: List[str],
+) -> dict:
+    """Learn from the terminal transition and return round telemetry."""
+    self.logger.debug(
+        f'Encountered event(s) '
+        f'{", ".join(map(repr, events))} in final step'
+    )
 
-    This is similar to game_events_occurred. self.events will contain all events that
-    occurred during your agent's final step.
-
-    This is *one* of the places where you could update your agent.
-    This is also a good place to store an agent that you updated.
-
-    :param self: The same object that is passed to all of your callbacks.
-    """
-    self.logger.debug(f'Encountered event(s) {", ".join(map(repr, events))} in final step')
-
-    # The final transition has no successor state.
     reward_result = calculate_reward(
         self,
         last_game_state,
@@ -167,6 +281,7 @@ def end_of_round(self, last_game_state: dict, last_action: str, events: List[str
         None,
         events,
     )
+    record_reward_result(self, reward_result)
 
     final_transition = Transition(
         state=self.feature_extractor(last_game_state),
@@ -177,10 +292,12 @@ def end_of_round(self, last_game_state: dict, last_action: str, events: List[str
 
     self.transitions.append(final_transition)
 
-    # Learn from the final transition of the episode.
-    update_q_table(self, final_transition)
+    td_error = update_q_table(
+        self,
+        final_transition,
+    )
+    record_td_error(self, td_error)
 
-    # Reduce exploration for the next round.
     self.epsilon = max(
         EPSILON_MIN,
         self.epsilon * EPSILON_DECAY,
@@ -194,7 +311,6 @@ def end_of_round(self, last_game_state: dict, last_action: str, events: List[str
         f"known_states={len(self.model)}"
     )
 
-    # Store the updated Q-table.
     save_checkpoint(
         file_path=self.model_file,
         q_table=self.model,
@@ -212,6 +328,11 @@ def end_of_round(self, last_game_state: dict, last_action: str, events: List[str
             "epsilon_current": self.epsilon,
         },
     )
+
+    training_metrics = build_training_metrics(self)
+    reset_round_metrics(self)
+
+    return training_metrics
 
 
 def calculate_reward(
