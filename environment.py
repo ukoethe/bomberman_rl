@@ -181,10 +181,11 @@ class GenericWorld:
         self.update_explosions()
         self.update_bombs()
         self.evaluate_explosions()
-        self.send_game_events()
 
         if self.time_to_stop():
             self.end_round()
+        else:
+            self.send_game_events()
 
     def collect_coins(self):
         for coin in self.coins:
