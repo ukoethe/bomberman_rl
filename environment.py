@@ -1,12 +1,13 @@
 import json
 import logging
 import pickle
+import os
 import subprocess
 from collections import namedtuple
 from datetime import datetime
 from pathlib import Path
 from threading import Event
-from time import time
+from time import perf_counter, time
 from typing import List, Tuple, Dict
 
 import numpy as np
@@ -52,6 +53,8 @@ class GenericWorld:
 
         self.round = 0
         self.round_statistics = {}
+        self.training_statistics = {}
+        self.run_started_at = perf_counter()
 
         self.running = False
 
@@ -178,10 +181,11 @@ class GenericWorld:
         self.update_explosions()
         self.update_bombs()
         self.evaluate_explosions()
-        self.send_game_events()
 
         if self.time_to_stop():
             self.end_round()
+        else:
+            self.send_game_events()
 
     def collect_coins(self):
         for coin in self.coins:
@@ -386,6 +390,31 @@ class GenericWorld:
         for a in self.agents:
             results['by_agent'][a.name]['score'] = a.total_score
         results['by_round'] = self.round_statistics
+        if self.training_statistics:
+            results["training_metadata"] = {
+                "mode": "training",
+                "world_seed": self.args.seed,
+                "agent_seed": int(
+                    os.environ.get(
+                        "BOMBERMAN_AGENT_SEED",
+                        "0",
+                    )
+                ),
+                "scenario": self.args.scenario,
+                "feature_version": os.environ.get(
+                    "BOMBERMAN_FEATURE_VERSION"
+                ),
+                "reward_version": os.environ.get(
+                    "BOMBERMAN_REWARD_VERSION"
+                ),
+                "training_wall_time_seconds": float(
+                    perf_counter() - self.run_started_at
+                ),
+            }
+
+            results["training_by_agent"] = (
+                self.training_statistics
+            )
 
         if self.args.save_stats is not False:
             if self.args.save_stats is not True:
@@ -563,10 +592,26 @@ class BombeRLeWorld(GenericWorld):
         for a in self.active_agents:
             a.add_event(e.SURVIVED_ROUND)
 
-        # Send final event to agents that expect them
+        # Send final event to agents that expect them.
         for a in self.agents:
             if a.train:
-                a.round_ended()
+                training_metrics = a.round_ended()
+
+                if training_metrics is None:
+                    continue
+
+                if not isinstance(training_metrics, dict):
+                    raise TypeError(
+                        "end_of_round must return a dictionary "
+                        "or None, but agent "
+                        f"{a.name!r} returned "
+                        f"{type(training_metrics).__name__}."
+                    )
+
+                self.training_statistics.setdefault(
+                    a.name,
+                    [],
+                ).append(training_metrics)
 
         # Save course of the game for future replay
         if self.args.save_replay:

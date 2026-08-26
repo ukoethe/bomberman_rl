@@ -21,6 +21,7 @@ def load_results(file_path: Path) -> dict:
 def calculate_metrics(
     agent_statistics: dict,
     round_statistics: dict,
+    agent_name: str = AGENT_NAME,
 ) -> dict:
     """
     Calculate the central Task 1 evaluation metrics.
@@ -55,7 +56,7 @@ def calculate_metrics(
         agent_round_data = round_data.get(
             "by_agent",
             {},
-        ).get(AGENT_NAME)
+        ).get(agent_name)
 
         if agent_round_data is None:
             auc_data_complete = False
@@ -193,6 +194,44 @@ def calculate_metrics(
         ),
     }
 
+def analyze_evaluation_file(
+    file_path: Path,
+    agent_name: str = AGENT_NAME,
+) -> dict:
+    """Load and analyze one evaluation statistics file."""
+    results = load_results(file_path)
+
+    if not isinstance(results, dict):
+        raise ValueError(
+            "The top-level JSON value must be an object."
+        )
+
+    by_agent = results.get("by_agent")
+    round_statistics = results.get("by_round")
+
+    if not isinstance(by_agent, dict):
+        raise ValueError(
+            "The file does not contain 'by_agent'."
+        )
+
+    if not isinstance(round_statistics, dict):
+        raise ValueError(
+            "The file does not contain 'by_round'."
+        )
+
+    agent_statistics = by_agent.get(agent_name)
+
+    if not isinstance(agent_statistics, dict):
+        raise ValueError(
+            f"No statistics found for agent {agent_name!r}."
+        )
+
+    return calculate_metrics(
+        agent_statistics,
+        round_statistics,
+        agent_name,
+    )
+
 def calculate_coin_auc(
     coin_collection_steps: list[int],
 ) -> float:
@@ -306,15 +345,7 @@ def main():
     Load one result file and inspect its basic structure.
     """
     args = parse_arguments()
-    results = load_results(args.result_file)
-
-    agent_statistics = results["by_agent"][AGENT_NAME]
-    round_statistics = results["by_round"]
-
-    metrics = calculate_metrics(
-        agent_statistics,
-        round_statistics,
-    )
+    metrics = analyze_evaluation_file(args.result_file)
 
     print(f"Rounds: {metrics['rounds']}")
 
