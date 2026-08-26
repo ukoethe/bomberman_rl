@@ -469,6 +469,17 @@ def calculate_training_metrics(
         "per_round": per_round,
     }
 
+def analyze_training_file(
+    file_path: Path,
+    agent_name: str = DEFAULT_AGENT_NAME,
+) -> dict:
+    """Load, validate, and analyze one training statistics file."""
+    results = load_training_results(file_path)
+
+    return calculate_training_metrics(
+        results,
+        agent_name,
+    )
 
 def print_training_metrics(metrics: dict) -> None:
     """Print one compact human-readable report."""
@@ -580,8 +591,10 @@ def main():
     """Load, validate, analyze, and print one training run."""
     args = parse_arguments()
     try:
-        results = load_training_results(args.result_file)
-        metrics = calculate_training_metrics(results, args.agent)
+        metrics = analyze_training_file(
+            args.result_file,
+            args.agent,
+        )
     except ValueError as error:
         raise SystemExit(f"Training analysis failed: {error}")
 
