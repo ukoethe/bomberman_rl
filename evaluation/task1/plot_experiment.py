@@ -717,9 +717,7 @@ def plot_evaluation_diagnostics(
         y_label="Mean steps",
         scale=1.0,
         color="#9467bd",
-        empty_message=(
-            "N/A: no completed rounds"
-        ),
+        empty_message="N/A: no completed rounds",
     )
 
     decision_axis = axes[1, 1]
@@ -1016,6 +1014,173 @@ def plot_evaluation_overview(
     return figure
 
 
+def plot_evaluation_by_model(
+    summary: dict,
+    summary_file: Path,
+) -> plt.Figure:
+    """Create evaluation plots grouped by trained model."""
+    analyzed_runs = sorted(
+        summary["runs"],
+        key=lambda run: (
+            run["training_world_seed"],
+            run["training_agent_seed"],
+        ),
+    )
+
+    if not analyzed_runs:
+        raise ValueError(
+            "Analysis summary contains no trained models."
+        )
+
+    aggregate_evaluation = summary["aggregate"]["evaluation"]
+    model_evaluations = [
+        {
+            "metrics": run["evaluation_summary"],
+        }
+        for run in analyzed_runs
+    ]
+
+    model_labels = [
+        (
+            f"w={run['training_world_seed']}\n"
+            f"a={run['training_agent_seed']}"
+        )
+        for run in analyzed_runs
+    ]
+    positions = np.arange(len(model_labels))
+
+    panels = (
+        (
+            "mean_coins_per_round",
+            "Coins collected",
+            "Mean coins per round",
+            1.0,
+            "#1f77b4",
+            None,
+        ),
+        (
+            "mean_coin_auc",
+            "Coin collection timing",
+            "Normalized coin AUC (%)",
+            100.0,
+            "#ff7f0e",
+            None,
+        ),
+        (
+            "completion_rate",
+            "Completed rounds",
+            "Completion rate (%)",
+            100.0,
+            "#2ca02c",
+            "No completed rounds (0%)",
+        ),
+        (
+            "invalid_action_rate",
+            "Invalid actions",
+            "Invalid action rate (%)",
+            100.0,
+            "#d62728",
+            None,
+        ),
+    )
+
+    figure_width = max(
+        12.0,
+        min(20.0, 7.5 + 0.9 * len(model_labels)),
+    )
+    figure, axes = plt.subplots(
+        2,
+        2,
+        figsize=(figure_width, 8),
+    )
+
+    for axis, panel in zip(axes.flat, panels):
+        (
+            metric_name,
+            title,
+            y_label,
+            scale,
+            color,
+            zero_message,
+        ) = panel
+
+        plot_evaluation_metric_panel(
+            axis=axis,
+            evaluation_by_seed=model_evaluations,
+            aggregate_evaluation=aggregate_evaluation,
+            positions=positions,
+            seed_labels=model_labels,
+            metric_name=metric_name,
+            title=title,
+            y_label=y_label,
+            scale=scale,
+            color=color,
+            zero_message=zero_message,
+        )
+
+        axis.grid(
+            True,
+            axis="y",
+            linewidth=0.6,
+            alpha=0.3,
+        )
+
+    if len(model_labels) > 10:
+        for axis in axes.flat:
+            plt.setp(
+                axis.get_xticklabels(),
+                rotation=45,
+                ha="right",
+                rotation_mode="anchor",
+            )
+            axis.tick_params(axis="x", labelsize=8)
+
+    configuration = summary["experiment"]["configuration"]
+    experiment_name = configuration.get(
+        "experiment_name",
+        summary_file.parent.parent.name,
+    )
+
+    evaluation_counts = {
+        len(run["evaluations"])
+        for run in analyzed_runs
+    }
+
+    if len(evaluation_counts) == 1:
+        evaluation_count = next(iter(evaluation_counts))
+        evaluation_description = (
+            f"{evaluation_count} evaluation-seed "
+            f"pair{'s' if evaluation_count != 1 else ''}"
+        )
+    else:
+        evaluation_description = (
+            "the available evaluation-seed pairs"
+        )
+
+    figure.suptitle(
+        f"Evaluation by trained model: {experiment_name}",
+        fontsize=14,
+    )
+    figure.text(
+        0.5,
+        0.01,
+        (
+            f"Bars show means across {evaluation_description} "
+            "for each independently trained model; error bars "
+            "show ±1 population SD across evaluation seeds. "
+            "Dashed lines show the overall mean across trained "
+            "models."
+        ),
+        ha="center",
+        fontsize=9,
+    )
+    figure.tight_layout(
+        rect=(0.0, 0.05, 1.0, 0.95),
+    )
+
+    return figure
+
+
 def plot_reward_components(
     summary: dict,
     summary_file: Path,
@@ -1241,6 +1406,7 @@ def write_plot_document(
         plot_training_overview,
         plot_training_diagnostics,
         plot_evaluation_overview,
+        plot_evaluation_by_model,
         plot_evaluation_diagnostics,
         plot_reward_components,
     )

@@ -18,7 +18,8 @@ RewardFunction = Callable[
 ]
 
 BASELINE_REWARD_VERSION = "task1_baseline_v1"
-DEFAULT_REWARD_VERSION = BASELINE_REWARD_VERSION
+WAIT_REWARD_VERSION = "task1_wait_v1"
+DEFAULT_REWARD_VERSION = WAIT_REWARD_VERSION
 
 # Example name for a custom event. Reward versions may append arbitrary
 # event strings, so new shaping events do not require framework changes.
@@ -33,7 +34,10 @@ TASK1_BASELINE_EVENT_REWARDS = {
     e.MOVED_LEFT: -0.01,
     # PLACEHOLDER_EVENT: 0.5,
 }
-
+TASK1_WAIT_EVENT_REWARDS = {
+    **TASK1_BASELINE_EVENT_REWARDS,
+    e.WAITED: -0.02,
+}
 
 def score_events(
     events: list[str],
@@ -69,9 +73,22 @@ def task1_baseline_rewards_v1(
         TASK1_BASELINE_EVENT_REWARDS,
     )
 
+def task1_wait_rewards_v1(
+    old_game_state: dict | None,
+    action: str | None,
+    new_game_state: dict | None,
+    events: list[str],
+) -> RewardResult:
+    """Return the Task 1 reward including a small waiting cost."""
+    return score_events(
+        list(events),
+        TASK1_WAIT_EVENT_REWARDS,
+    )
+
 
 REWARD_FUNCTIONS: dict[str, RewardFunction] = {
     BASELINE_REWARD_VERSION: task1_baseline_rewards_v1,
+    WAIT_REWARD_VERSION: task1_wait_rewards_v1,
 }
 
 

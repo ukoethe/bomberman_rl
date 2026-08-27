@@ -11,8 +11,8 @@ import numpy as np
 
 ACTIONS = ['UP', 'RIGHT', 'DOWN', 'LEFT', 'WAIT', 'BOMB']
 
-# In task 1, only movement actions are useful.
-TASK_1_ACTIONS = ['UP', 'RIGHT', 'DOWN', 'LEFT']
+# In task 1, only movement actions and wait are useful (in case agents spawns on coin).
+TASK_1_ACTIONS = ['UP', 'RIGHT', 'DOWN', 'LEFT', 'WAIT']
 
 TASK_1_ACTION_INDICES = tuple(
     ACTIONS.index(action) for action in TASK_1_ACTIONS
