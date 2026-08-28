@@ -4,6 +4,11 @@ import numpy as np
 from typing import List
 
 from .callbacks import ACTIONS, TASK_1_ACTION_INDICES
+from .learning_rates import (
+    DEFAULT_LEARNING_RATE_VERSION,
+    get_learning_rate_function,
+    get_learning_rate_parameters,
+)
 from .model_io import save_checkpoint
 from .rewards import (
     DEFAULT_REWARD_VERSION,
@@ -19,8 +24,7 @@ Transition = namedtuple('Transition',
 TRANSITION_HISTORY_SIZE = 3  # keep only ... last transitions
 RECORD_ENEMY_TRANSITIONS = 1.0  # record enemy transitions with probability ...
 
-# Q-learning hyperparameters for the first baseline.
-ALPHA = 0.1
+# Q-learning discount factor.
 GAMMA = 0.95
 
 # Parameters of the epsilon-greedy behavior policy.
@@ -146,6 +150,24 @@ def setup_training(self):
     self.epsilon = EPSILON_START
     self.rounds_completed = 0
     self.updated_state_action_pairs = set()
+    self.state_action_update_counts = {}
+
+    configured_learning_rate_version = os.environ.get(
+        "BOMBERMAN_LEARNING_RATE_VERSION"
+    )
+
+    self.learning_rate_version = (
+        configured_learning_rate_version
+        or DEFAULT_LEARNING_RATE_VERSION
+    )
+    self.learning_rate_function = get_learning_rate_function(
+        self.learning_rate_version
+    )
+
+    self.logger.info(
+        f"Training with learning-rate version "
+        f"{self.learning_rate_version!r}."
+    )
 
     configured_reward_version = os.environ.get(
         "BOMBERMAN_REWARD_VERSION"
@@ -191,9 +213,18 @@ def update_q_table(
     action_index = ACTIONS.index(action)
     current_q_value = self.model[state][action_index]
 
-    self.updated_state_action_pairs.add(
-        (state, action_index)
+    state_action_pair = (
+        state,
+        action_index,
     )
+    self.updated_state_action_pairs.add(state_action_pair)
+
+    visit_count = (
+        self.state_action_update_counts.get(state_action_pair, 0)
+        + 1
+    )
+    self.state_action_update_counts[state_action_pair] = visit_count
+    learning_rate = self.learning_rate_function(visit_count)
 
     if next_state is None:
         td_target = reward
@@ -213,7 +244,9 @@ def update_q_table(
 
     td_error = td_target - current_q_value
 
-    self.model[state][action_index] += ALPHA * td_error
+    self.model[state][action_index] += (
+        learning_rate * td_error
+    )
 
     return float(td_error)
 
@@ -320,7 +353,14 @@ def end_of_round(
             "reward_version": self.reward_version,
             "agent_seed": self.agent_seed,
             "rounds_completed": self.rounds_completed,
-            "alpha": ALPHA,
+            # Retain the historical field as the initial learning rate.
+            "alpha": self.learning_rate_function(1),
+            "learning_rate_version": self.learning_rate_version,
+            "learning_rate_parameters": (
+                get_learning_rate_parameters(
+                    self.learning_rate_version
+                )
+            ),
             "gamma": GAMMA,
             "epsilon_start": EPSILON_START,
             "epsilon_min": EPSILON_MIN,

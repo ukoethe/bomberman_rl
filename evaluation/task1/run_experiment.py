@@ -164,6 +164,15 @@ def validate_configuration(configuration: dict) -> None:
     require_non_empty_string(configuration, "feature_version")
     require_non_empty_string(configuration, "reward_version")
 
+    learning_rate_version = configuration.get(
+        "learning_rate_version"
+    )
+    if learning_rate_version is not None:
+        require_non_empty_string(
+            configuration,
+            "learning_rate_version",
+        )
+
     description = configuration.get("description", "")
     if not isinstance(description, str):
         raise ValueError("'description' must be a string.")
@@ -224,6 +233,10 @@ def print_experiment_plan(configuration: dict) -> None:
     )
     print(f"Feature version: {configuration['feature_version']}")
     print(f"Reward version: {configuration['reward_version']}")
+    print(
+        "Learning-rate version: "
+        f"{configuration.get('learning_rate_version', 'agent default')}"
+    )
 
     print("Training seed pairs:")
     for seed_run in training["runs"]:
@@ -420,6 +433,24 @@ def verify_training_checkpoint(
             f"  checkpoint: {reward_version}"
         )
 
+    configured_learning_rate_version = configuration.get(
+        "learning_rate_version"
+    )
+    saved_learning_rate_version = metadata.get(
+        "learning_rate_version"
+    )
+
+    if (
+        configured_learning_rate_version is not None
+        and saved_learning_rate_version
+        != configured_learning_rate_version
+    ):
+        raise RuntimeError(
+            "Learning-rate-version mismatch:\n"
+            f"  configured: {configured_learning_rate_version}\n"
+            f"  checkpoint: {saved_learning_rate_version}"
+        )
+
     saved_agent_seed = metadata.get("agent_seed")
     if saved_agent_seed != training_agent_seed:
         raise RuntimeError(
@@ -490,6 +521,14 @@ def run_training_runs(
         environment["BOMBERMAN_REWARD_VERSION"] = configuration[
             "reward_version"
         ]
+
+        learning_rate_version = configuration.get(
+            "learning_rate_version"
+        )
+        if learning_rate_version is not None:
+            environment[
+                "BOMBERMAN_LEARNING_RATE_VERSION"
+            ] = learning_rate_version
 
         command = [
             sys.executable,
