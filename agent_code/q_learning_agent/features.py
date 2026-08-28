@@ -6,6 +6,10 @@ import numpy as np
 
 FeatureState = tuple | None
 FeatureExtractor = Callable[[dict | None], FeatureState]
+NavigationData = tuple[
+    dict[tuple[int, int], int],
+    dict[tuple[int, int], int],
+]
 
 BASELINE_FEATURE_VERSION = "task1_baseline_v1"
 BFS_MASK_FEATURE_VERSION = "task1_bfs_mask_v1"
@@ -111,6 +115,115 @@ def _is_free_tile(
         0 <= x < field.shape[0]
         and 0 <= y < field.shape[1]
         and field[x, y] == 0
+    )
+
+
+def _navigation_data(
+    x: int,
+    y: int,
+    field: np.ndarray,
+) -> NavigationData:
+    """Return distances and shortest first-step masks for all free tiles."""
+    start_position = (x, y)
+    distances = {
+        start_position: 0,
+    }
+    first_step_masks = {
+        start_position: 0,
+    }
+    queue = deque([start_position])
+
+    while queue:
+        current_position = queue.popleft()
+        current_distance = distances[current_position]
+        current_x, current_y = current_position
+
+        for direction_index, (dx, dy) in enumerate(
+            NEIGHBOR_DIRECTIONS
+        ):
+            next_position = (
+                current_x + dx,
+                current_y + dy,
+            )
+
+            if not _is_free_tile(field, next_position):
+                continue
+
+            next_distance = current_distance + 1
+
+            if current_distance == 0:
+                propagated_mask = 1 << direction_index
+            else:
+                propagated_mask = first_step_masks[
+                    current_position
+                ]
+
+            if next_position not in distances:
+                distances[next_position] = next_distance
+                first_step_masks[next_position] = (
+                    propagated_mask
+                )
+                queue.append(next_position)
+
+            elif distances[next_position] == next_distance:
+                merged_mask = (
+                    first_step_masks[next_position]
+                    | propagated_mask
+                )
+
+                if merged_mask != first_step_masks[next_position]:
+                    first_step_masks[next_position] = merged_mask
+                    queue.append(next_position)
+
+    return distances, first_step_masks
+
+
+def _shortest_path_mask_from_navigation_data(
+    start_position: tuple[int, int],
+    coins: list[tuple[int, int]],
+    navigation_data: NavigationData,
+) -> tuple[int, int, int, int]:
+    """Derive the nearest-coin direction mask from one complete BFS."""
+    coin_positions = {
+        tuple(coin)
+        for coin in coins
+    }
+
+    if (
+        not coin_positions
+        or start_position in coin_positions
+    ):
+        return (0, 0, 0, 0)
+
+    distances, first_step_masks = navigation_data
+    reachable_coins = [
+        coin
+        for coin in coin_positions
+        if coin in distances
+    ]
+
+    if not reachable_coins:
+        return (0, 0, 0, 0)
+
+    nearest_coin_distance = min(
+        distances[coin]
+        for coin in reachable_coins
+    )
+    shortest_direction_mask = 0
+
+    for coin in reachable_coins:
+        if distances[coin] == nearest_coin_distance:
+            shortest_direction_mask |= first_step_masks[coin]
+
+    return tuple(
+        int(
+            shortest_direction_mask
+            & (1 << direction_index)
+            != 0
+        )
+        for direction_index in range(
+            len(NEIGHBOR_DIRECTIONS)
+        )
     )
 
 
@@ -304,6 +417,7 @@ def _coin_direction_potentials(
     field: np.ndarray,
     coins: list[tuple[int, int]],
     decay: float = COIN_POTENTIAL_DECAY,
+    navigation_data: NavigationData | None = None,
 ) -> tuple[
     float | None,
     float | None,
@@ -335,56 +449,14 @@ def _coin_direction_potentials(
     if not coin_positions:
         return (None, None, None, None)
 
-    start_position = (x, y)
-    distances = {
-        start_position: 0,
-    }
-    first_step_masks = {
-        start_position: 0,
-    }
-    queue = deque([start_position])
+    if navigation_data is None:
+        navigation_data = _navigation_data(
+            x=x,
+            y=y,
+            field=field,
+        )
 
-    while queue:
-        current_position = queue.popleft()
-        current_distance = distances[current_position]
-        current_x, current_y = current_position
-
-        for direction_index, (dx, dy) in enumerate(
-            NEIGHBOR_DIRECTIONS
-        ):
-            next_position = (
-                current_x + dx,
-                current_y + dy,
-            )
-
-            if not _is_free_tile(field, next_position):
-                continue
-
-            next_distance = current_distance + 1
-
-            if current_distance == 0:
-                propagated_mask = 1 << direction_index
-            else:
-                propagated_mask = first_step_masks[
-                    current_position
-                ]
-
-            if next_position not in distances:
-                distances[next_position] = next_distance
-                first_step_masks[next_position] = (
-                    propagated_mask
-                )
-                queue.append(next_position)
-
-            elif distances[next_position] == next_distance:
-                merged_mask = (
-                    first_step_masks[next_position]
-                    | propagated_mask
-                )
-
-                if merged_mask != first_step_masks[next_position]:
-                    first_step_masks[next_position] = merged_mask
-                    queue.append(next_position)
+    distances, first_step_masks = navigation_data
 
     reachable_coins = [
         coin
@@ -447,6 +519,7 @@ def _coin_potential_direction_mask(
     field: np.ndarray,
     coins: list[tuple[int, int]],
     decay: float = COIN_POTENTIAL_DECAY,
+    navigation_data: NavigationData | None = None,
 ) -> tuple[int, int, int, int]:
     """
     Return all movements with maximal discounted coin potential.
@@ -461,6 +534,7 @@ def _coin_potential_direction_mask(
         field=field,
         coins=coins,
         decay=decay,
+        navigation_data=navigation_data,
     )
     valid_potentials = [
         potential
@@ -657,17 +731,22 @@ def bfs_potential_mask_features_v1(
         int(field[x + dx, y + dy] == 0)
         for dx, dy in NEIGHBOR_DIRECTIONS
     )
-    shortest_path_mask = _shortest_path_direction_mask(
+    navigation_data = _navigation_data(
         x=x,
         y=y,
         field=field,
+    )
+    shortest_path_mask = _shortest_path_mask_from_navigation_data(
+        start_position=(x, y),
         coins=game_state["coins"],
+        navigation_data=navigation_data,
     )
     potential_mask = _coin_potential_direction_mask(
         x=x,
         y=y,
         field=field,
         coins=game_state["coins"],
+        navigation_data=navigation_data,
     )
 
     return (
@@ -706,17 +785,22 @@ def bfs_potential_priority_features_v1(
         int(field[x + dx, y + dy] == 0)
         for dx, dy in NEIGHBOR_DIRECTIONS
     )
-    shortest_path_mask = _shortest_path_direction_mask(
+    navigation_data = _navigation_data(
         x=x,
         y=y,
         field=field,
+    )
+    shortest_path_mask = _shortest_path_mask_from_navigation_data(
+        start_position=(x, y),
         coins=game_state["coins"],
+        navigation_data=navigation_data,
     )
     direction_potentials = _coin_direction_potentials(
         x=x,
         y=y,
         field=field,
         coins=game_state["coins"],
+        navigation_data=navigation_data,
     )
     (
         potential_direction,

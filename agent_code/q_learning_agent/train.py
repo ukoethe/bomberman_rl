@@ -3,7 +3,12 @@ import os
 import numpy as np
 from typing import List
 
-from .callbacks import ACTIONS, TASK_1_ACTION_INDICES
+from .callbacks import (
+    ACTIONS,
+    TASK_1_ACTION_INDICES,
+    clear_feature_cache,
+    extract_features,
+)
 from .exploration_schedules import (
     DEFAULT_EXPLORATION_VERSION,
     get_exploration_parameters,
@@ -306,9 +311,9 @@ def game_events_occurred(self, old_game_state: dict, self_action: str, new_game_
     record_reward_result(self, reward_result)
 
     transition = Transition(
-        state=self.feature_extractor(old_game_state),
+        state=extract_features(self, old_game_state),
         action=self_action,
-        next_state=self.feature_extractor(new_game_state),
+        next_state=extract_features(self, new_game_state),
         reward=reward_result.total,
     )
     # Keep the transition for debugging and possible later extensions.
@@ -341,7 +346,7 @@ def end_of_round(
     record_reward_result(self, reward_result)
 
     final_transition = Transition(
-        state=self.feature_extractor(last_game_state),
+        state=extract_features(self, last_game_state),
         action=last_action,
         next_state=None,
         reward=reward_result.total,
@@ -354,6 +359,7 @@ def end_of_round(
         final_transition,
     )
     record_td_error(self, td_error)
+    clear_feature_cache(self)
 
     self.epsilon = max(
         self.epsilon_min,
