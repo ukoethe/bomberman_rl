@@ -2,8 +2,10 @@ import os
 from collections import OrderedDict
 
 from .features import (
+    BFS_POTENTIAL_PRIORITY_V2_FEATURE_VERSION,
     DEFAULT_FEATURE_VERSION,
     FeatureState,
+    PREVIOUS_AGENT_POSITION_KEY,
     get_feature_extractor,
 )
 from .model_io import load_checkpoint
@@ -29,6 +31,40 @@ def clear_feature_cache(self) -> None:
     """Clear all feature tuples retained for the current round."""
     self.feature_cache = OrderedDict()
     self.feature_cache_round = None
+
+
+def clear_feature_context(self) -> None:
+    """Clear cached features and position history at a round boundary."""
+    clear_feature_cache(self)
+    self.feature_context_round = None
+    self.last_observed_position = None
+    self.last_action_features = None
+
+
+def _ensure_feature_round(self, game_state: dict) -> None:
+    """Initialize feature context for the state's round when necessary."""
+    round_number = game_state.get("round")
+
+    if getattr(self, "feature_context_round", None) == round_number:
+        return
+
+    clear_feature_context(self)
+    self.feature_context_round = round_number
+    self.feature_cache_round = round_number
+
+
+def observe_feature_state(
+    self,
+    game_state: dict,
+) -> tuple[int, int] | None:
+    """Return the preceding tile and retain the current visible position."""
+    _ensure_feature_round(self, game_state)
+    previous_position = self.last_observed_position
+    self.last_observed_position = tuple(
+        game_state["self"][3]
+    )
+
+    return previous_position
 
 
 def _freeze_cache_value(value):
@@ -62,26 +98,35 @@ def _freeze_cache_value(value):
     return value
 
 
-def _feature_cache_key(game_state: dict) -> tuple:
-    """Describe visible feature inputs while ignoring time labels.
+def _feature_cache_key(
+    game_state: dict,
+    previous_position: tuple[int, int] | None,
+) -> tuple:
+    """Describe feature inputs while ignoring time labels.
 
-    The registered feature versions are time-independent. Excluding
-    round and step therefore permits safe reuse of a post-action state
-    as the next pre-action state without changing its representation.
+    The explicit previous-position context keeps history-sensitive v2
+    states distinct. Excluding round and step still permits safe reuse
+    of a post-action state as the next pre-action state.
     """
-    return tuple(
-        (
-            key,
-            _freeze_cache_value(value),
-        )
+    visible_snapshot = tuple(
+        (key, _freeze_cache_value(value))
         for key, value in sorted(game_state.items())
-        if key not in {"round", "step"}
+        if (
+            key not in {"round", "step"}
+            and key != PREVIOUS_AGENT_POSITION_KEY
+        )
+    )
+
+    return (
+        visible_snapshot,
+        previous_position,
     )
 
 
 def extract_features(
     self,
     game_state: dict | None,
+    previous_position: tuple[int, int] | None = None,
 ) -> FeatureState:
     """Return an immutable feature tuple, reusing repeated state snapshots."""
     if game_state is None:
@@ -93,13 +138,15 @@ def extract_features(
         return self.feature_extractor(game_state)
 
     if not hasattr(self, "feature_cache"):
-        clear_feature_cache(self)
+        clear_feature_context(self)
 
     if self.feature_cache_round != round_number:
-        clear_feature_cache(self)
-        self.feature_cache_round = round_number
+        _ensure_feature_round(self, game_state)
 
-    cache_key = _feature_cache_key(game_state)
+    cache_key = _feature_cache_key(
+        game_state,
+        previous_position,
+    )
     cached_features = self.feature_cache.pop(
         cache_key,
         _FEATURE_CACHE_MISS,
@@ -109,7 +156,11 @@ def extract_features(
         self.feature_cache[cache_key] = cached_features
         return cached_features
 
-    features = self.feature_extractor(game_state)
+    contextual_game_state = dict(game_state)
+    contextual_game_state[
+        PREVIOUS_AGENT_POSITION_KEY
+    ] = previous_position
+    features = self.feature_extractor(contextual_game_state)
     self.feature_cache[cache_key] = features
 
     while len(self.feature_cache) > FEATURE_CACHE_SIZE:
@@ -218,7 +269,7 @@ def setup(self):
             f"'{self.model_file}' does not exist."
         )
 
-    clear_feature_cache(self)
+    clear_feature_context(self)
 
 def act(self, game_state: dict) -> str:
     """
@@ -230,33 +281,88 @@ def act(self, game_state: dict) -> str:
     :return: The action to take as a string.
     """
     # todo Exploration vs exploitation
-    state = extract_features(self, game_state)
+    previous_position = observe_feature_state(self, game_state)
+    state = extract_features(
+        self,
+        game_state,
+        previous_position=previous_position,
+    )
+    self.last_action_features = state
 
     # Add previously unseen states to the Q-table.
     if state not in self.model:
         self.model[state] = np.zeros(len(ACTIONS), dtype=float)
 
     # Exploration: choose one of the task-1 actions randomly.
-    if self.train and self.random_generator.random() < self.epsilon:
+    exploring = (
+        self.train
+        and self.random_generator.random() < self.epsilon
+    )
+
+    if exploring:
         self.logger.debug("Choosing a random task-1 action.")
-        return self.random_generator.choice(TASK_1_ACTIONS)
+        chosen_action = self.random_generator.choice(
+            TASK_1_ACTIONS
+        )
 
-    # Exploitation: query the current Q-values of this state.
-    self.logger.debug("Querying Q-table for action.")
-    q_values = self.model[state]
+    else:
+        # Exploitation: query the current Q-values of this state.
+        self.logger.debug("Querying Q-table for action.")
+        q_values = self.model[state]
 
-    # WAIT and BOMB are excluded during task 1.
-    task_1_q_values = q_values[list(TASK_1_ACTION_INDICES)]
+        # WAIT and BOMB are excluded during task 1.
+        task_1_q_values = q_values[list(TASK_1_ACTION_INDICES)]
+        maximum_q_value = np.max(task_1_q_values)
 
-    maximum_q_value = np.max(task_1_q_values)
+        # Resolve equal maximum Q-values randomly.
+        best_local_indices = np.flatnonzero(
+            np.isclose(task_1_q_values, maximum_q_value)
+        )
+        chosen_local_index = self.random_generator.choice(
+            best_local_indices.tolist()
+        )
+        chosen_action = TASK_1_ACTIONS[chosen_local_index]
 
-    # Resolve equal maximum Q-values randomly.
-    best_local_indices = np.flatnonzero(
-        np.isclose(task_1_q_values, maximum_q_value)
-    )
+    if (
+        self.train
+        and self.feature_version
+        == BFS_POTENTIAL_PRIORITY_V2_FEATURE_VERSION
+        and state is not None
+        and hasattr(self, "round_potential_hint_diagnostics")
+    ):
+        hint_code = state[-1]
 
-    chosen_local_index = self.random_generator.choice(
-    best_local_indices.tolist()
-    )
+        if hint_code != 0:
+            diagnostics = self.round_potential_hint_diagnostics
+            followed_hint = (
+                chosen_action == TASK_1_ACTIONS[hint_code - 1]
+            )
+            hint_is_bfs_tie_break = bool(
+                state[4 + hint_code - 1]
+            )
+            hint_kind = (
+                "tie_break"
+                if hint_is_bfs_tie_break
+                else "outside_bfs"
+            )
 
-    return TASK_1_ACTIONS[chosen_local_index]
+            diagnostics["available"] += 1
+            diagnostics[f"{hint_kind}_available"] += 1
+
+            if followed_hint:
+                diagnostics["followed"] += 1
+                diagnostics[f"{hint_kind}_followed"] += 1
+
+            if not exploring:
+                diagnostics["exploitation_available"] += 1
+                diagnostics[
+                    f"{hint_kind}_exploitation_available"
+                ] += 1
+
+                if followed_hint:
+                    diagnostics["exploitation_followed"] += 1
+                    diagnostics[
+                        f"{hint_kind}_exploitation_followed"
+                    ] += 1
+
+    return chosen_action

@@ -6,7 +6,7 @@ from typing import List
 from .callbacks import (
     ACTIONS,
     TASK_1_ACTION_INDICES,
-    clear_feature_cache,
+    clear_feature_context,
     extract_features,
 )
 from .exploration_schedules import (
@@ -54,6 +54,20 @@ def reset_round_metrics(self) -> None:
     self.round_td_error_squared_sum = 0.0
     self.round_td_error_abs_max = 0.0
     self.round_reward_components = {}
+    self.round_potential_hint_diagnostics = {
+        "available": 0,
+        "followed": 0,
+        "exploitation_available": 0,
+        "exploitation_followed": 0,
+        "tie_break_available": 0,
+        "tie_break_followed": 0,
+        "tie_break_exploitation_available": 0,
+        "tie_break_exploitation_followed": 0,
+        "outside_bfs_available": 0,
+        "outside_bfs_followed": 0,
+        "outside_bfs_exploitation_available": 0,
+        "outside_bfs_exploitation_followed": 0,
+    }
 
 
 def record_reward_result(
@@ -133,6 +147,9 @@ def build_training_metrics(self) -> dict:
         "new_updated_state_action_pairs": int(
             len(self.updated_state_action_pairs)
             - self.round_updated_pairs_start
+        ),
+        "potential_hint_diagnostics": dict(
+            self.round_potential_hint_diagnostics
         ),
         "reward_components": reward_components,
     }
@@ -311,9 +328,15 @@ def game_events_occurred(self, old_game_state: dict, self_action: str, new_game_
     record_reward_result(self, reward_result)
 
     transition = Transition(
-        state=extract_features(self, old_game_state),
+        state=self.last_action_features,
         action=self_action,
-        next_state=extract_features(self, new_game_state),
+        next_state=extract_features(
+            self,
+            new_game_state,
+            previous_position=tuple(
+                old_game_state["self"][3]
+            ),
+        ),
         reward=reward_result.total,
     )
     # Keep the transition for debugging and possible later extensions.
@@ -346,7 +369,7 @@ def end_of_round(
     record_reward_result(self, reward_result)
 
     final_transition = Transition(
-        state=extract_features(self, last_game_state),
+        state=self.last_action_features,
         action=last_action,
         next_state=None,
         reward=reward_result.total,
@@ -359,7 +382,7 @@ def end_of_round(
         final_transition,
     )
     record_td_error(self, td_error)
-    clear_feature_cache(self)
+    clear_feature_context(self)
 
     self.epsilon = max(
         self.epsilon_min,

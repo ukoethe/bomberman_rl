@@ -19,9 +19,13 @@ BFS_POTENTIAL_MASK_FEATURE_VERSION = (
 BFS_POTENTIAL_PRIORITY_FEATURE_VERSION = (
     "task1_bfs_potential_priority_v1"
 )
+BFS_POTENTIAL_PRIORITY_V2_FEATURE_VERSION = (
+    "task1_bfs_potential_priority_v2"
+)
 DEFAULT_FEATURE_VERSION = BASELINE_FEATURE_VERSION
 
 COIN_POTENTIAL_DECAY = 0.95
+POTENTIAL_OVERRIDE_RELATIVE_MARGIN = 0.05
 POTENTIAL_CONFIDENCE_THRESHOLDS = (
     0.02,
     0.05,
@@ -32,6 +36,11 @@ POTENTIAL_CONFIDENCE_THRESHOLDS = (
 # one-based direction index otherwise:
 # 1 = UP, 2 = RIGHT, 3 = DOWN, 4 = LEFT.
 NO_DIRECTION = 0
+
+# The callback layer adds this private context field to a shallow copy of
+# the visible game state. It is used only to suppress an immediate move
+# back to the tile occupied in the preceding step.
+PREVIOUS_AGENT_POSITION_KEY = "_previous_agent_position"
 
 # Direction order: UP, RIGHT, DOWN, LEFT.
 NEIGHBOR_DIRECTIONS = (
@@ -705,6 +714,157 @@ def _potential_priority_features(
     )
 
 
+def _current_coin_potential(
+    coins: list[tuple[int, int]],
+    navigation_data: NavigationData,
+    decay: float = COIN_POTENTIAL_DECAY,
+) -> float | None:
+    """Return the discounted coin potential at the current position."""
+    distances, _ = navigation_data
+    reachable_distances = [
+        distances[tuple(coin)]
+        for coin in coins
+        if tuple(coin) in distances
+    ]
+
+    if not reachable_distances:
+        return None
+
+    return sum(
+        decay ** distance
+        for distance in reachable_distances
+    )
+
+
+def _unique_best_direction(
+    direction_indices: list[int],
+    direction_potentials: tuple[
+        float | None,
+        float | None,
+        float | None,
+        float | None,
+    ],
+) -> int | None:
+    """Return a unique potential maximum without absolute tie-breaking."""
+    if not direction_indices:
+        return None
+
+    best_potential = max(
+        direction_potentials[direction_index]
+        for direction_index in direction_indices
+    )
+    best_directions = [
+        direction_index
+        for direction_index in direction_indices
+        if np.isclose(
+            direction_potentials[direction_index],
+            best_potential,
+            rtol=1e-12,
+            atol=1e-12,
+        )
+    ]
+
+    if len(best_directions) != 1:
+        return None
+
+    return best_directions[0]
+
+
+def _strong_potential_direction_v2(
+    position: tuple[int, int],
+    previous_position: tuple[int, int] | None,
+    shortest_path_mask: tuple[int, int, int, int],
+    direction_potentials: tuple[
+        float | None,
+        float | None,
+        float | None,
+        float | None,
+    ],
+    current_potential: float | None,
+) -> int:
+    """Return one optional potential hint while leaving policy choice learned.
+
+    A unique potential maximum inside a non-trivial BFS mask is exposed as
+    a tie-breaking hint. A direction outside the BFS mask is exposed only
+    when it improves both the current potential and the best BFS successor
+    by a relative margin. A direct return to the preceding tile is
+    suppressed. The returned code never restricts or executes an action.
+    """
+    valid_directions = [
+        direction_index
+        for direction_index, potential in enumerate(
+            direction_potentials
+        )
+        if potential is not None
+    ]
+    bfs_directions = [
+        direction_index
+        for direction_index, is_shortest in enumerate(
+            shortest_path_mask
+        )
+        if (
+            is_shortest
+            and direction_potentials[direction_index] is not None
+        )
+    ]
+
+    if not valid_directions or not bfs_directions:
+        return NO_DIRECTION
+
+    best_bfs_direction = _unique_best_direction(
+        bfs_directions,
+        direction_potentials,
+    )
+    tie_break_hint = NO_DIRECTION
+
+    if len(bfs_directions) > 1 and best_bfs_direction is not None:
+        tie_break_hint = best_bfs_direction + 1
+
+    best_direction = _unique_best_direction(
+        valid_directions,
+        direction_potentials,
+    )
+
+    if best_direction is None or best_direction in bfs_directions:
+        return tie_break_hint
+
+    candidate_potential = direction_potentials[best_direction]
+    best_bfs_potential = max(
+        direction_potentials[direction_index]
+        for direction_index in bfs_directions
+    )
+
+    if (
+        current_potential is None
+        or candidate_potential <= current_potential
+    ):
+        return tie_break_hint
+
+    relative_bfs_advantage = (
+        candidate_potential - best_bfs_potential
+    ) / max(abs(best_bfs_potential), 1e-12)
+
+    if (
+        relative_bfs_advantage
+        < POTENTIAL_OVERRIDE_RELATIVE_MARGIN
+    ):
+        return tie_break_hint
+
+    dx, dy = NEIGHBOR_DIRECTIONS[best_direction]
+    candidate_position = (
+        position[0] + dx,
+        position[1] + dy,
+    )
+
+    if (
+        previous_position is not None
+        and candidate_position == tuple(previous_position)
+    ):
+        return tie_break_hint
+
+    return best_direction + 1
+
+
 def bfs_potential_mask_features_v1(
     game_state: dict | None,
 ) -> FeatureState:
@@ -820,6 +980,73 @@ def bfs_potential_priority_features_v1(
     )
 
 
+def bfs_potential_priority_features_v2(
+    game_state: dict | None,
+) -> FeatureState:
+    """Add one gated global-potential hint to the BFS representation.
+
+    The first eight entries remain identical to ``task1_bfs_mask_v1``.
+    The ninth entry is a categorical direction code:
+
+        - 0: no sufficiently informative potential hint
+        - 1..4: UP, RIGHT, DOWN, LEFT
+
+    Within a multi-direction BFS mask, the hint identifies a unique
+    potential maximum. A direction outside the BFS mask is exposed only
+    when it raises the potential relative to the current tile, exceeds the
+    best BFS successor by the configured margin, and does not immediately
+    return to the preceding tile. This value is state information only;
+    the Q-policy retains all actions and learns whether to follow it.
+    """
+    if game_state is None:
+        return None
+
+    field = game_state["field"]
+    x, y = game_state["self"][3]
+    previous_position = game_state.get(
+        PREVIOUS_AGENT_POSITION_KEY
+    )
+
+    free_neighbors = tuple(
+        int(field[x + dx, y + dy] == 0)
+        for dx, dy in NEIGHBOR_DIRECTIONS
+    )
+    navigation_data = _navigation_data(
+        x=x,
+        y=y,
+        field=field,
+    )
+    shortest_path_mask = _shortest_path_mask_from_navigation_data(
+        start_position=(x, y),
+        coins=game_state["coins"],
+        navigation_data=navigation_data,
+    )
+    direction_potentials = _coin_direction_potentials(
+        x=x,
+        y=y,
+        field=field,
+        coins=game_state["coins"],
+        navigation_data=navigation_data,
+    )
+    current_potential = _current_coin_potential(
+        coins=game_state["coins"],
+        navigation_data=navigation_data,
+    )
+    strong_potential_direction = _strong_potential_direction_v2(
+        position=(x, y),
+        previous_position=previous_position,
+        shortest_path_mask=shortest_path_mask,
+        direction_potentials=direction_potentials,
+        current_potential=current_potential,
+    )
+
+    return (
+        *free_neighbors,
+        *shortest_path_mask,
+        strong_potential_direction,
+    )
+
+
 FEATURE_EXTRACTORS: dict[str, FeatureExtractor] = {
     BASELINE_FEATURE_VERSION: baseline_features_v1,
     BFS_MASK_FEATURE_VERSION: bfs_mask_features_v1,
@@ -828,6 +1055,9 @@ FEATURE_EXTRACTORS: dict[str, FeatureExtractor] = {
     ),
     BFS_POTENTIAL_PRIORITY_FEATURE_VERSION: (
         bfs_potential_priority_features_v1
+    ),
+    BFS_POTENTIAL_PRIORITY_V2_FEATURE_VERSION: (
+        bfs_potential_priority_features_v2
     ),
 }
 
