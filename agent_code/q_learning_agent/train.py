@@ -4,6 +4,10 @@ import numpy as np
 from typing import List
 
 from .callbacks import ACTIONS, TASK_1_ACTION_INDICES
+from .exploration_schedules import (
+    DEFAULT_EXPLORATION_VERSION,
+    get_exploration_parameters,
+)
 from .learning_rates import (
     DEFAULT_LEARNING_RATE_VERSION,
     get_learning_rate_function,
@@ -26,11 +30,6 @@ RECORD_ENEMY_TRANSITIONS = 1.0  # record enemy transitions with probability ...
 
 # Q-learning discount factor.
 GAMMA = 0.95
-
-# Parameters of the epsilon-greedy behavior policy.
-EPSILON_START = 1.0
-EPSILON_MIN = 0.05
-EPSILON_DECAY = 0.995
 
 # Version of the per-round training telemetry returned to the framework.
 TRAINING_METRICS_SCHEMA_VERSION = 1
@@ -146,11 +145,36 @@ def setup_training(self):
     # (s, a, r, s')
     self.transitions = deque(maxlen=TRANSITION_HISTORY_SIZE)
 
-    # Start training with full exploration
-    self.epsilon = EPSILON_START
+    configured_exploration_version = os.environ.get(
+        "BOMBERMAN_EXPLORATION_VERSION"
+    )
+    self.exploration_version = (
+        configured_exploration_version
+        or DEFAULT_EXPLORATION_VERSION
+    )
+    self.exploration_parameters = get_exploration_parameters(
+        self.exploration_version
+    )
+    self.epsilon_start = float(
+        self.exploration_parameters["epsilon_start"]
+    )
+    self.epsilon_min = float(
+        self.exploration_parameters["epsilon_min"]
+    )
+    self.epsilon_decay = float(
+        self.exploration_parameters["epsilon_decay"]
+    )
+
+    # Start training with the configured exploration probability.
+    self.epsilon = self.epsilon_start
     self.rounds_completed = 0
     self.updated_state_action_pairs = set()
     self.state_action_update_counts = {}
+
+    self.logger.info(
+        f"Training with exploration version "
+        f"{self.exploration_version!r}."
+    )
 
     configured_learning_rate_version = os.environ.get(
         "BOMBERMAN_LEARNING_RATE_VERSION"
@@ -332,8 +356,8 @@ def end_of_round(
     record_td_error(self, td_error)
 
     self.epsilon = max(
-        EPSILON_MIN,
-        self.epsilon * EPSILON_DECAY,
+        self.epsilon_min,
+        self.epsilon * self.epsilon_decay,
     )
 
     self.rounds_completed += 1
@@ -362,9 +386,13 @@ def end_of_round(
                 )
             ),
             "gamma": GAMMA,
-            "epsilon_start": EPSILON_START,
-            "epsilon_min": EPSILON_MIN,
-            "epsilon_decay": EPSILON_DECAY,
+            "exploration_version": self.exploration_version,
+            "exploration_parameters": dict(
+                self.exploration_parameters
+            ),
+            "epsilon_start": self.epsilon_start,
+            "epsilon_min": self.epsilon_min,
+            "epsilon_decay": self.epsilon_decay,
             "epsilon_current": self.epsilon,
         },
     )

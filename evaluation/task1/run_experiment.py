@@ -173,6 +173,15 @@ def validate_configuration(configuration: dict) -> None:
             "learning_rate_version",
         )
 
+    exploration_version = configuration.get(
+        "exploration_version"
+    )
+    if exploration_version is not None:
+        require_non_empty_string(
+            configuration,
+            "exploration_version",
+        )
+
     description = configuration.get("description", "")
     if not isinstance(description, str):
         raise ValueError("'description' must be a string.")
@@ -236,6 +245,10 @@ def print_experiment_plan(configuration: dict) -> None:
     print(
         "Learning-rate version: "
         f"{configuration.get('learning_rate_version', 'agent default')}"
+    )
+    print(
+        "Exploration version: "
+        f"{configuration.get('exploration_version', 'agent default')}"
     )
 
     print("Training seed pairs:")
@@ -451,6 +464,24 @@ def verify_training_checkpoint(
             f"  checkpoint: {saved_learning_rate_version}"
         )
 
+    configured_exploration_version = configuration.get(
+        "exploration_version"
+    )
+    saved_exploration_version = metadata.get(
+        "exploration_version"
+    )
+
+    if (
+        configured_exploration_version is not None
+        and saved_exploration_version
+        != configured_exploration_version
+    ):
+        raise RuntimeError(
+            "Exploration-version mismatch:\n"
+            f"  configured: {configured_exploration_version}\n"
+            f"  checkpoint: {saved_exploration_version}"
+        )
+
     saved_agent_seed = metadata.get("agent_seed")
     if saved_agent_seed != training_agent_seed:
         raise RuntimeError(
@@ -529,6 +560,14 @@ def run_training_runs(
             environment[
                 "BOMBERMAN_LEARNING_RATE_VERSION"
             ] = learning_rate_version
+
+        exploration_version = configuration.get(
+            "exploration_version"
+        )
+        if exploration_version is not None:
+            environment[
+                "BOMBERMAN_EXPLORATION_VERSION"
+            ] = exploration_version
 
         command = [
             sys.executable,
