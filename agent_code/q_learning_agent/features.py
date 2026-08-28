@@ -12,9 +12,22 @@ BFS_MASK_FEATURE_VERSION = "task1_bfs_mask_v1"
 BFS_POTENTIAL_MASK_FEATURE_VERSION = (
     "task1_bfs_potential_mask_v1"
 )
+BFS_POTENTIAL_PRIORITY_FEATURE_VERSION = (
+    "task1_bfs_potential_priority_v1"
+)
 DEFAULT_FEATURE_VERSION = BASELINE_FEATURE_VERSION
 
 COIN_POTENTIAL_DECAY = 0.95
+POTENTIAL_CONFIDENCE_THRESHOLDS = (
+    0.02,
+    0.05,
+    0.10,
+)
+
+# Categorical direction features use zero for "no signal" and the
+# one-based direction index otherwise:
+# 1 = UP, 2 = RIGHT, 3 = DOWN, 4 = LEFT.
+NO_DIRECTION = 0
 
 # Direction order: UP, RIGHT, DOWN, LEFT.
 NEIGHBOR_DIRECTIONS = (
@@ -285,24 +298,28 @@ def bfs_mask_features_v1(
     )
 
 
-def _coin_potential_direction_mask(
+def _coin_direction_potentials(
     x: int,
     y: int,
     field: np.ndarray,
     coins: list[tuple[int, int]],
     decay: float = COIN_POTENTIAL_DECAY,
-) -> tuple[int, int, int, int]:
+) -> tuple[
+    float | None,
+    float | None,
+    float | None,
+    float | None,
+]:
     """
-    Return all movements with maximal discounted coin potential.
+    Return the discounted coin potential of every movement.
 
     For a valid first movement ``a``, the potential is
 
         sum(decay ** distance(successor(a), coin))
 
     over all reachable coins. Distances are shortest-path distances
-    through free tiles, so walls are respected. Multiple directions
-    are marked when their potentials are equal within numerical
-    tolerance; no fixed direction priority is introduced.
+    through free tiles, so walls are respected. Invalid movements are
+    represented by ``None``.
 
     One breadth-first search from the current position is sufficient.
     In the orthogonal grid, moving to a neighbor changes the distance
@@ -316,7 +333,7 @@ def _coin_potential_direction_mask(
     }
 
     if not coin_positions:
-        return (0, 0, 0, 0)
+        return (None, None, None, None)
 
     start_position = (x, y)
     distances = {
@@ -376,7 +393,7 @@ def _coin_potential_direction_mask(
     ]
 
     if not reachable_coins:
-        return (0, 0, 0, 0)
+        return (None, None, None, None)
 
     direction_potentials: list[float | None] = [
         0.0
@@ -419,6 +436,39 @@ def _coin_potential_direction_mask(
     ]
 
     if not valid_potentials:
+        return (None, None, None, None)
+
+    return tuple(direction_potentials)
+
+
+def _coin_potential_direction_mask(
+    x: int,
+    y: int,
+    field: np.ndarray,
+    coins: list[tuple[int, int]],
+    decay: float = COIN_POTENTIAL_DECAY,
+) -> tuple[int, int, int, int]:
+    """
+    Return all movements with maximal discounted coin potential.
+
+    This preserves the binary mask used by
+    ``task1_bfs_potential_mask_v1`` while sharing the potential
+    calculation with newer feature versions.
+    """
+    direction_potentials = _coin_direction_potentials(
+        x=x,
+        y=y,
+        field=field,
+        coins=coins,
+        decay=decay,
+    )
+    valid_potentials = [
+        potential
+        for potential in direction_potentials
+        if potential is not None
+    ]
+
+    if not valid_potentials:
         return (0, 0, 0, 0)
 
     best_potential = max(valid_potentials)
@@ -434,6 +484,150 @@ def _coin_potential_direction_mask(
             )
         )
         for potential in direction_potentials
+    )
+
+
+def _potential_confidence_bucket(
+    best_potential: float,
+    alternative_potential: float,
+) -> int:
+    """Discretize the relative advantage over a relevant alternative."""
+    relative_advantage = max(
+        0.0,
+        (
+            best_potential
+            - alternative_potential
+        )
+        / max(abs(best_potential), 1e-12),
+    )
+
+    for bucket, threshold in enumerate(
+        POTENTIAL_CONFIDENCE_THRESHOLDS,
+        start=1,
+    ):
+        if relative_advantage <= threshold:
+            return bucket
+
+    return len(POTENTIAL_CONFIDENCE_THRESHOLDS) + 1
+
+
+def _potential_priority_features(
+    shortest_path_mask: tuple[int, int, int, int],
+    direction_potentials: tuple[
+        float | None,
+        float | None,
+        float | None,
+        float | None,
+    ],
+) -> tuple[int, int, int]:
+    """
+    Relate the global potential recommendation to the BFS guidance.
+
+    The returned categorical features are:
+        - the potential-recommended direction
+        - a close BFS-compatible fallback direction
+        - a confidence bucket for the recommendation
+
+    Redundant recommendations are suppressed. A direction is encoded
+    only when it breaks a BFS tie or recommends an override of BFS.
+    Exact potential ties produce no recommendation, avoiding a fixed
+    absolute direction priority.
+    """
+    valid_directions = [
+        direction_index
+        for direction_index, potential in enumerate(
+            direction_potentials
+        )
+        if potential is not None
+    ]
+    bfs_directions = [
+        direction_index
+        for direction_index, is_shortest in enumerate(
+            shortest_path_mask
+        )
+        if (
+            is_shortest
+            and direction_potentials[direction_index]
+            is not None
+        )
+    ]
+
+    if not valid_directions or not bfs_directions:
+        return (NO_DIRECTION, NO_DIRECTION, 0)
+
+    best_potential = max(
+        direction_potentials[direction_index]
+        for direction_index in valid_directions
+    )
+    best_directions = [
+        direction_index
+        for direction_index in valid_directions
+        if np.isclose(
+            direction_potentials[direction_index],
+            best_potential,
+            rtol=1e-12,
+            atol=1e-12,
+        )
+    ]
+
+    if len(best_directions) != 1:
+        return (NO_DIRECTION, NO_DIRECTION, 0)
+
+    best_direction = best_directions[0]
+    best_direction_code = best_direction + 1
+
+    best_bfs_potential = max(
+        direction_potentials[direction_index]
+        for direction_index in bfs_directions
+    )
+    best_bfs_directions = [
+        direction_index
+        for direction_index in bfs_directions
+        if np.isclose(
+            direction_potentials[direction_index],
+            best_bfs_potential,
+            rtol=1e-12,
+            atol=1e-12,
+        )
+    ]
+
+    if best_direction in bfs_directions:
+        if len(bfs_directions) == 1:
+            return (NO_DIRECTION, NO_DIRECTION, 0)
+
+        alternative_potential = max(
+            direction_potentials[direction_index]
+            for direction_index in bfs_directions
+            if direction_index != best_direction
+        )
+        confidence_bucket = _potential_confidence_bucket(
+            best_potential=best_potential,
+            alternative_potential=alternative_potential,
+        )
+
+        return (
+            best_direction_code,
+            NO_DIRECTION,
+            confidence_bucket,
+        )
+
+    confidence_bucket = _potential_confidence_bucket(
+        best_potential=best_potential,
+        alternative_potential=best_bfs_potential,
+    )
+    fallback_direction = NO_DIRECTION
+
+    if (
+        len(bfs_directions) > 1
+        and len(best_bfs_directions) == 1
+        and confidence_bucket <= 3
+    ):
+        fallback_direction = best_bfs_directions[0] + 1
+
+    return (
+        best_direction_code,
+        fallback_direction,
+        confidence_bucket,
     )
 
 
@@ -483,11 +677,73 @@ def bfs_potential_mask_features_v1(
     )
 
 
+def bfs_potential_priority_features_v1(
+    game_state: dict | None,
+) -> FeatureState:
+    """
+    Add a compact, confidence-aware global potential recommendation.
+
+    The first eight entries are unchanged from
+    ``task1_bfs_mask_v1``. Three categorical entries are appended:
+
+        - potential direction: 0 = none, 1..4 = UP/RIGHT/DOWN/LEFT
+        - close BFS fallback: 0 = none, 1..4 = UP/RIGHT/DOWN/LEFT
+        - confidence: 0 = none, 1..4 = increasing relative advantage
+
+    The potential direction can break a tie between shortest BFS
+    movements or recommend a globally favorable override. A fallback
+    is included only for a close override when BFS offers multiple
+    shortest movements. Redundant recommendations and exact ties are
+    suppressed to limit unnecessary state-space fragmentation.
+    """
+    if game_state is None:
+        return None
+
+    field = game_state["field"]
+    x, y = game_state["self"][3]
+
+    free_neighbors = tuple(
+        int(field[x + dx, y + dy] == 0)
+        for dx, dy in NEIGHBOR_DIRECTIONS
+    )
+    shortest_path_mask = _shortest_path_direction_mask(
+        x=x,
+        y=y,
+        field=field,
+        coins=game_state["coins"],
+    )
+    direction_potentials = _coin_direction_potentials(
+        x=x,
+        y=y,
+        field=field,
+        coins=game_state["coins"],
+    )
+    (
+        potential_direction,
+        fallback_direction,
+        confidence_bucket,
+    ) = _potential_priority_features(
+        shortest_path_mask=shortest_path_mask,
+        direction_potentials=direction_potentials,
+    )
+
+    return (
+        *free_neighbors,
+        *shortest_path_mask,
+        potential_direction,
+        fallback_direction,
+        confidence_bucket,
+    )
+
+
 FEATURE_EXTRACTORS: dict[str, FeatureExtractor] = {
     BASELINE_FEATURE_VERSION: baseline_features_v1,
     BFS_MASK_FEATURE_VERSION: bfs_mask_features_v1,
     BFS_POTENTIAL_MASK_FEATURE_VERSION: (
         bfs_potential_mask_features_v1
+    ),
+    BFS_POTENTIAL_PRIORITY_FEATURE_VERSION: (
+        bfs_potential_priority_features_v1
     ),
 }
 
