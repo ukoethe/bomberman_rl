@@ -9,7 +9,12 @@ FeatureExtractor = Callable[[dict | None], FeatureState]
 
 BASELINE_FEATURE_VERSION = "task1_baseline_v1"
 BFS_MASK_FEATURE_VERSION = "task1_bfs_mask_v1"
+BFS_POTENTIAL_MASK_FEATURE_VERSION = (
+    "task1_bfs_potential_mask_v1"
+)
 DEFAULT_FEATURE_VERSION = BASELINE_FEATURE_VERSION
+
+COIN_POTENTIAL_DECAY = 0.95
 
 # Direction order: UP, RIGHT, DOWN, LEFT.
 NEIGHBOR_DIRECTIONS = (
@@ -280,9 +285,210 @@ def bfs_mask_features_v1(
     )
 
 
+def _coin_potential_direction_mask(
+    x: int,
+    y: int,
+    field: np.ndarray,
+    coins: list[tuple[int, int]],
+    decay: float = COIN_POTENTIAL_DECAY,
+) -> tuple[int, int, int, int]:
+    """
+    Return all movements with maximal discounted coin potential.
+
+    For a valid first movement ``a``, the potential is
+
+        sum(decay ** distance(successor(a), coin))
+
+    over all reachable coins. Distances are shortest-path distances
+    through free tiles, so walls are respected. Multiple directions
+    are marked when their potentials are equal within numerical
+    tolerance; no fixed direction priority is introduced.
+
+    One breadth-first search from the current position is sufficient.
+    In the orthogonal grid, moving to a neighbor changes the distance
+    to every reachable coin by exactly one. A direction contained in
+    a shortest path reduces that distance; every other valid direction
+    increases it.
+    """
+    coin_positions = {
+        tuple(coin)
+        for coin in coins
+    }
+
+    if not coin_positions:
+        return (0, 0, 0, 0)
+
+    start_position = (x, y)
+    distances = {
+        start_position: 0,
+    }
+    first_step_masks = {
+        start_position: 0,
+    }
+    queue = deque([start_position])
+
+    while queue:
+        current_position = queue.popleft()
+        current_distance = distances[current_position]
+        current_x, current_y = current_position
+
+        for direction_index, (dx, dy) in enumerate(
+            NEIGHBOR_DIRECTIONS
+        ):
+            next_position = (
+                current_x + dx,
+                current_y + dy,
+            )
+
+            if not _is_free_tile(field, next_position):
+                continue
+
+            next_distance = current_distance + 1
+
+            if current_distance == 0:
+                propagated_mask = 1 << direction_index
+            else:
+                propagated_mask = first_step_masks[
+                    current_position
+                ]
+
+            if next_position not in distances:
+                distances[next_position] = next_distance
+                first_step_masks[next_position] = (
+                    propagated_mask
+                )
+                queue.append(next_position)
+
+            elif distances[next_position] == next_distance:
+                merged_mask = (
+                    first_step_masks[next_position]
+                    | propagated_mask
+                )
+
+                if merged_mask != first_step_masks[next_position]:
+                    first_step_masks[next_position] = merged_mask
+                    queue.append(next_position)
+
+    reachable_coins = [
+        coin
+        for coin in coin_positions
+        if coin in distances
+    ]
+
+    if not reachable_coins:
+        return (0, 0, 0, 0)
+
+    direction_potentials: list[float | None] = [
+        0.0
+        if _is_free_tile(
+            field,
+            (x + dx, y + dy),
+        )
+        else None
+        for dx, dy in NEIGHBOR_DIRECTIONS
+    ]
+
+    for coin in reachable_coins:
+        coin_distance = distances[coin]
+        shortest_first_steps = first_step_masks[coin]
+
+        for direction_index, potential in enumerate(
+            direction_potentials
+        ):
+            if potential is None:
+                continue
+
+            if coin_distance == 0:
+                successor_distance = 1
+            elif (
+                shortest_first_steps
+                & (1 << direction_index)
+            ):
+                successor_distance = coin_distance - 1
+            else:
+                successor_distance = coin_distance + 1
+
+            direction_potentials[direction_index] += (
+                decay ** successor_distance
+            )
+
+    valid_potentials = [
+        potential
+        for potential in direction_potentials
+        if potential is not None
+    ]
+
+    if not valid_potentials:
+        return (0, 0, 0, 0)
+
+    best_potential = max(valid_potentials)
+
+    return tuple(
+        int(
+            potential is not None
+            and np.isclose(
+                potential,
+                best_potential,
+                rtol=1e-12,
+                atol=1e-12,
+            )
+        )
+        for potential in direction_potentials
+    )
+
+
+def bfs_potential_mask_features_v1(
+    game_state: dict | None,
+) -> FeatureState:
+    """
+    Add global coin-distribution information to the BFS features.
+
+    The state contains three four-direction masks, each ordered as
+    UP, RIGHT, DOWN, LEFT:
+
+        - free neighboring movements
+        - movements on a shortest path to the nearest reachable coin
+        - movements with maximal discounted potential over all coins
+
+    The resulting state has twelve binary entries. Ties in either
+    path-based mask remain represented explicitly.
+    """
+    if game_state is None:
+        return None
+
+    field = game_state["field"]
+    x, y = game_state["self"][3]
+
+    free_neighbors = tuple(
+        int(field[x + dx, y + dy] == 0)
+        for dx, dy in NEIGHBOR_DIRECTIONS
+    )
+    shortest_path_mask = _shortest_path_direction_mask(
+        x=x,
+        y=y,
+        field=field,
+        coins=game_state["coins"],
+    )
+    potential_mask = _coin_potential_direction_mask(
+        x=x,
+        y=y,
+        field=field,
+        coins=game_state["coins"],
+    )
+
+    return (
+        *free_neighbors,
+        *shortest_path_mask,
+        *potential_mask,
+    )
+
+
 FEATURE_EXTRACTORS: dict[str, FeatureExtractor] = {
     BASELINE_FEATURE_VERSION: baseline_features_v1,
     BFS_MASK_FEATURE_VERSION: bfs_mask_features_v1,
+    BFS_POTENTIAL_MASK_FEATURE_VERSION: (
+        bfs_potential_mask_features_v1
+    ),
 }
 
 
