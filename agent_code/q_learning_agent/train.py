@@ -447,6 +447,11 @@ def calculate_reward(
         action,
         new_game_state,
         list(events),
+        getattr(
+            self,
+            "last_action_potential_guidance_context",
+            None,
+        ),
     )
 
     self.logger.debug(

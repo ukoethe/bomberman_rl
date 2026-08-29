@@ -1,5 +1,6 @@
 from collections import deque
 from collections.abc import Callable
+from dataclasses import dataclass
 
 import numpy as np
 
@@ -10,6 +11,20 @@ NavigationData = tuple[
     dict[tuple[int, int], int],
     dict[tuple[int, int], int],
 ]
+
+
+@dataclass(frozen=True)
+class PotentialGuidanceContext:
+    """Potential values already computed for one V2 feature state."""
+
+    hint_code: int
+    current_potential: float | None
+    direction_potentials: tuple[
+        float | None,
+        float | None,
+        float | None,
+        float | None,
+    ]
 
 BASELINE_FEATURE_VERSION = "task1_baseline_v1"
 BFS_MASK_FEATURE_VERSION = "task1_bfs_mask_v1"
@@ -41,6 +56,7 @@ NO_DIRECTION = 0
 # the visible game state. It is used only to suppress an immediate move
 # back to the tile occupied in the preceding step.
 PREVIOUS_AGENT_POSITION_KEY = "_previous_agent_position"
+POTENTIAL_GUIDANCE_CONTEXT_KEY = "_potential_guidance_context"
 
 # Direction order: UP, RIGHT, DOWN, LEFT.
 NEIGHBOR_DIRECTIONS = (
@@ -1039,6 +1055,15 @@ def bfs_potential_priority_features_v2(
         direction_potentials=direction_potentials,
         current_potential=current_potential,
     )
+
+    if POTENTIAL_GUIDANCE_CONTEXT_KEY in game_state:
+        game_state[POTENTIAL_GUIDANCE_CONTEXT_KEY] = (
+            PotentialGuidanceContext(
+                hint_code=strong_potential_direction,
+                current_potential=current_potential,
+                direction_potentials=direction_potentials,
+            )
+        )
 
     return (
         *free_neighbors,

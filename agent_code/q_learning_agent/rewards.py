@@ -1,7 +1,10 @@
 from collections.abc import Callable
 from dataclasses import dataclass
+import math
 
 import events as e
+
+from .features import NO_DIRECTION, PotentialGuidanceContext
 
 
 @dataclass(frozen=True)
@@ -13,17 +16,37 @@ class RewardResult:
 
 
 RewardFunction = Callable[
-    [dict | None, str | None, dict | None, list[str]],
+    [
+        dict | None,
+        str | None,
+        dict | None,
+        list[str],
+        PotentialGuidanceContext | None,
+    ],
     RewardResult,
 ]
 
 BASELINE_REWARD_VERSION = "task1_baseline_v1"
 WAIT_REWARD_VERSION = "task1_wait_v1"
+POTENTIAL_GUIDANCE_REWARD_VERSION = (
+    "task1_potential_guidance_v1"
+)
 DEFAULT_REWARD_VERSION = WAIT_REWARD_VERSION
 
 # Example name for a custom event. Reward versions may append arbitrary
 # event strings, so new shaping events do not require framework changes.
 PLACEHOLDER_EVENT = "PLACEHOLDER"
+FOLLOWED_POTENTIAL_HINT = "FOLLOWED_POTENTIAL_HINT"
+MOVED_AGAINST_POTENTIAL = "MOVED_AGAINST_POTENTIAL"
+
+POTENTIAL_GUIDANCE_REWARD = 0.01
+
+MOVEMENT_DIRECTION_INDICES = {
+    "UP": 0,
+    "RIGHT": 1,
+    "DOWN": 2,
+    "LEFT": 3,
+}
 
 TASK1_BASELINE_EVENT_REWARDS = {
     e.COIN_COLLECTED: 1.0,
@@ -37,6 +60,11 @@ TASK1_BASELINE_EVENT_REWARDS = {
 TASK1_WAIT_EVENT_REWARDS = {
     **TASK1_BASELINE_EVENT_REWARDS,
     e.WAITED: -0.02,
+}
+TASK1_POTENTIAL_GUIDANCE_EVENT_REWARDS = {
+    **TASK1_WAIT_EVENT_REWARDS,
+    FOLLOWED_POTENTIAL_HINT: POTENTIAL_GUIDANCE_REWARD,
+    MOVED_AGAINST_POTENTIAL: -POTENTIAL_GUIDANCE_REWARD,
 }
 
 def score_events(
@@ -60,6 +88,7 @@ def task1_baseline_rewards_v1(
     action: str | None,
     new_game_state: dict | None,
     events: list[str],
+    guidance_context: PotentialGuidanceContext | None = None,
 ) -> RewardResult:
     """Return the original Task 1 baseline reward."""
     reward_events = list(events)
@@ -78,6 +107,7 @@ def task1_wait_rewards_v1(
     action: str | None,
     new_game_state: dict | None,
     events: list[str],
+    guidance_context: PotentialGuidanceContext | None = None,
 ) -> RewardResult:
     """Return the Task 1 reward including a small waiting cost."""
     return score_events(
@@ -86,9 +116,91 @@ def task1_wait_rewards_v1(
     )
 
 
+def _potential_guidance_event(
+    action: str | None,
+    events: list[str],
+    guidance_context: PotentialGuidanceContext | None,
+) -> str | None:
+    """Return one balanced shaping event for a V2 potential hint.
+
+    The cached context contains the exact hint and potential values
+    that was visible when the action was selected. Following it earns a
+    reward equal to one movement cost. An alternative movement is only
+    penalized when it lowers the old state's coin potential; alternative
+    movements that preserve or improve the potential remain neutral.
+
+    The old coin set is used for both positions. Consequently, collecting
+    a coin cannot look like a potential regression merely because the coin
+    is absent from the successor state.
+    """
+    if (
+        action not in MOVEMENT_DIRECTION_INDICES
+        or e.INVALID_ACTION in events
+        or guidance_context is None
+    ):
+        return None
+
+    hint_code = guidance_context.hint_code
+
+    if hint_code == NO_DIRECTION:
+        return None
+
+    direction_index = MOVEMENT_DIRECTION_INDICES[action]
+
+    if direction_index == hint_code - 1:
+        return FOLLOWED_POTENTIAL_HINT
+
+    current_potential = guidance_context.current_potential
+    chosen_potential = guidance_context.direction_potentials[
+        direction_index
+    ]
+
+    if (
+        current_potential is not None
+        and chosen_potential is not None
+        and chosen_potential < current_potential
+        and not math.isclose(
+            chosen_potential,
+            current_potential,
+            rel_tol=1e-12,
+            abs_tol=1e-12,
+        )
+    ):
+        return MOVED_AGAINST_POTENTIAL
+
+    return None
+
+
+def task1_potential_guidance_rewards_v1(
+    old_game_state: dict | None,
+    action: str | None,
+    new_game_state: dict | None,
+    events: list[str],
+    guidance_context: PotentialGuidanceContext | None = None,
+) -> RewardResult:
+    """Add small, balanced guidance rewards to ``task1_wait_v1``."""
+    reward_events = list(events)
+    guidance_event = _potential_guidance_event(
+        action=action,
+        events=reward_events,
+        guidance_context=guidance_context,
+    )
+
+    if guidance_event is not None:
+        reward_events.append(guidance_event)
+
+    return score_events(
+        reward_events,
+        TASK1_POTENTIAL_GUIDANCE_EVENT_REWARDS,
+    )
+
+
 REWARD_FUNCTIONS: dict[str, RewardFunction] = {
     BASELINE_REWARD_VERSION: task1_baseline_rewards_v1,
     WAIT_REWARD_VERSION: task1_wait_rewards_v1,
+    POTENTIAL_GUIDANCE_REWARD_VERSION: (
+        task1_potential_guidance_rewards_v1
+    ),
 }
 
 

@@ -5,6 +5,7 @@ from .features import (
     BFS_POTENTIAL_PRIORITY_V2_FEATURE_VERSION,
     DEFAULT_FEATURE_VERSION,
     FeatureState,
+    POTENTIAL_GUIDANCE_CONTEXT_KEY,
     PREVIOUS_AGENT_POSITION_KEY,
     get_feature_extractor,
 )
@@ -39,6 +40,8 @@ def clear_feature_context(self) -> None:
     self.feature_context_round = None
     self.last_observed_position = None
     self.last_action_features = None
+    self.latest_potential_guidance_context = None
+    self.last_action_potential_guidance_context = None
 
 
 def _ensure_feature_round(self, game_state: dict) -> None:
@@ -147,21 +150,33 @@ def extract_features(
         game_state,
         previous_position,
     )
-    cached_features = self.feature_cache.pop(
+    cached_entry = self.feature_cache.pop(
         cache_key,
         _FEATURE_CACHE_MISS,
     )
 
-    if cached_features is not _FEATURE_CACHE_MISS:
-        self.feature_cache[cache_key] = cached_features
+    if cached_entry is not _FEATURE_CACHE_MISS:
+        cached_features, cached_guidance_context = cached_entry
+        self.feature_cache[cache_key] = cached_entry
+        self.latest_potential_guidance_context = (
+            cached_guidance_context
+        )
         return cached_features
 
     contextual_game_state = dict(game_state)
     contextual_game_state[
         PREVIOUS_AGENT_POSITION_KEY
     ] = previous_position
+    contextual_game_state[POTENTIAL_GUIDANCE_CONTEXT_KEY] = None
     features = self.feature_extractor(contextual_game_state)
-    self.feature_cache[cache_key] = features
+    guidance_context = contextual_game_state[
+        POTENTIAL_GUIDANCE_CONTEXT_KEY
+    ]
+    self.latest_potential_guidance_context = guidance_context
+    self.feature_cache[cache_key] = (
+        features,
+        guidance_context,
+    )
 
     while len(self.feature_cache) > FEATURE_CACHE_SIZE:
         self.feature_cache.popitem(last=False)
@@ -288,6 +303,9 @@ def act(self, game_state: dict) -> str:
         previous_position=previous_position,
     )
     self.last_action_features = state
+    self.last_action_potential_guidance_context = (
+        self.latest_potential_guidance_context
+    )
 
     # Add previously unseen states to the Q-table.
     if state not in self.model:
