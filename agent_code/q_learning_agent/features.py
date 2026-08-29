@@ -15,7 +15,7 @@ NavigationData = tuple[
 
 @dataclass(frozen=True)
 class PotentialGuidanceContext:
-    """Potential values already computed for one V2 feature state."""
+    """Potential values already computed for one guided feature state."""
 
     hint_code: int
     current_potential: float | None
@@ -42,6 +42,9 @@ BFS_POTENTIAL_PRIORITY_FEATURE_VERSION = (
 )
 BFS_POTENTIAL_PRIORITY_V2_FEATURE_VERSION = (
     "task1_bfs_potential_priority_v2"
+)
+BFS_POTENTIAL_TIE_BREAK_FEATURE_VERSION = (
+    "task1_bfs_potential_tie_break_v1"
 )
 DEFAULT_FEATURE_VERSION = BASELINE_FEATURE_VERSION
 
@@ -792,6 +795,46 @@ def _unique_best_direction(
     return best_directions[0]
 
 
+def _potential_tie_break_direction(
+    shortest_path_mask: tuple[int, int, int, int],
+    direction_potentials: tuple[
+        float | None,
+        float | None,
+        float | None,
+        float | None,
+    ],
+) -> int:
+    """Return a unique potential maximum inside a genuine BFS tie.
+
+    Zero means that no tie-breaking information is available. The helper
+    never recommends a direction outside the shortest-path mask and never
+    changes a single-direction BFS recommendation.
+    """
+    bfs_directions = [
+        direction_index
+        for direction_index, is_shortest in enumerate(
+            shortest_path_mask
+        )
+        if (
+            is_shortest
+            and direction_potentials[direction_index] is not None
+        )
+    ]
+
+    if len(bfs_directions) <= 1:
+        return NO_DIRECTION
+
+    best_bfs_direction = _unique_best_direction(
+        bfs_directions,
+        direction_potentials,
+    )
+
+    if best_bfs_direction is None:
+        return NO_DIRECTION
+
+    return best_bfs_direction + 1
+
+
 def _strong_potential_direction_v2(
     position: tuple[int, int],
     previous_position: tuple[int, int] | None,
@@ -833,14 +876,10 @@ def _strong_potential_direction_v2(
     if not valid_directions or not bfs_directions:
         return NO_DIRECTION
 
-    best_bfs_direction = _unique_best_direction(
-        bfs_directions,
-        direction_potentials,
+    tie_break_hint = _potential_tie_break_direction(
+        shortest_path_mask=shortest_path_mask,
+        direction_potentials=direction_potentials,
     )
-    tie_break_hint = NO_DIRECTION
-
-    if len(bfs_directions) > 1 and best_bfs_direction is not None:
-        tie_break_hint = best_bfs_direction + 1
 
     best_direction = _unique_best_direction(
         valid_directions,
@@ -1079,6 +1118,74 @@ def bfs_potential_priority_features_v2(
     )
 
 
+def bfs_potential_tie_break_features_v1(
+    game_state: dict | None,
+) -> FeatureState:
+    """Add a potential recommendation only for genuine BFS ties.
+
+    The first eight entries are identical to ``task1_bfs_mask_v1``.
+    The ninth entry is categorical:
+
+        - 0: no unique tie-break recommendation
+        - 1..4: UP, RIGHT, DOWN, LEFT
+
+    A non-zero value is possible only when at least two movements lie on
+    shortest paths to the nearest reachable coin and exactly one of those
+    movements maximizes the discounted all-coin potential. Directions
+    outside the BFS mask are never exposed by this feature.
+    """
+    if game_state is None:
+        return None
+
+    field = game_state["field"]
+    x, y = game_state["self"][3]
+
+    free_neighbors = tuple(
+        int(field[x + dx, y + dy] == 0)
+        for dx, dy in NEIGHBOR_DIRECTIONS
+    )
+    navigation_data = _navigation_data(
+        x=x,
+        y=y,
+        field=field,
+    )
+    shortest_path_mask = _shortest_path_mask_from_navigation_data(
+        start_position=(x, y),
+        coins=game_state["coins"],
+        navigation_data=navigation_data,
+    )
+    direction_potentials = _coin_direction_potentials(
+        x=x,
+        y=y,
+        field=field,
+        coins=game_state["coins"],
+        navigation_data=navigation_data,
+    )
+    tie_break_direction = _potential_tie_break_direction(
+        shortest_path_mask=shortest_path_mask,
+        direction_potentials=direction_potentials,
+    )
+
+    if POTENTIAL_GUIDANCE_CONTEXT_KEY in game_state:
+        game_state[POTENTIAL_GUIDANCE_CONTEXT_KEY] = (
+            PotentialGuidanceContext(
+                hint_code=tie_break_direction,
+                current_potential=_current_coin_potential(
+                    coins=game_state["coins"],
+                    navigation_data=navigation_data,
+                ),
+                direction_potentials=direction_potentials,
+                shortest_path_mask=shortest_path_mask,
+            )
+        )
+
+    return (
+        *free_neighbors,
+        *shortest_path_mask,
+        tie_break_direction,
+    )
+
+
 FEATURE_EXTRACTORS: dict[str, FeatureExtractor] = {
     BASELINE_FEATURE_VERSION: baseline_features_v1,
     BFS_MASK_FEATURE_VERSION: bfs_mask_features_v1,
@@ -1090,6 +1197,9 @@ FEATURE_EXTRACTORS: dict[str, FeatureExtractor] = {
     ),
     BFS_POTENTIAL_PRIORITY_V2_FEATURE_VERSION: (
         bfs_potential_priority_features_v2
+    ),
+    BFS_POTENTIAL_TIE_BREAK_FEATURE_VERSION: (
+        bfs_potential_tie_break_features_v1
     ),
 }
 

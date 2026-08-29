@@ -3,6 +3,7 @@ from collections import OrderedDict
 
 from .features import (
     BFS_POTENTIAL_PRIORITY_V2_FEATURE_VERSION,
+    BFS_POTENTIAL_TIE_BREAK_FEATURE_VERSION,
     DEFAULT_FEATURE_VERSION,
     FeatureState,
     POTENTIAL_GUIDANCE_CONTEXT_KEY,
@@ -344,7 +345,10 @@ def act(self, game_state: dict) -> str:
     if (
         self.train
         and self.feature_version
-        == BFS_POTENTIAL_PRIORITY_V2_FEATURE_VERSION
+        in {
+            BFS_POTENTIAL_PRIORITY_V2_FEATURE_VERSION,
+            BFS_POTENTIAL_TIE_BREAK_FEATURE_VERSION,
+        }
         and state is not None
         and hasattr(self, "round_potential_hint_diagnostics")
     ):

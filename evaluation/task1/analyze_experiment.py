@@ -8,6 +8,13 @@ from statistics import mean, pstdev, stdev
 from analyze_results import analyze_evaluation_file
 from analyze_training import analyze_training_file
 
+SCENARIO_COIN_COUNTS = {
+    "coin-heaven": 50,
+    "coin-heaven-9": 9,
+    "loot-crate": 50,
+    "classic": 9,
+}
+
 EVALUATION_METRICS = (
     "mean_coins_per_round",
     "coin_collection_rate",
@@ -136,6 +143,24 @@ def validate_experiment_index(
 
     return configuration, runs
 
+
+def resolve_coins_per_round(configuration: dict) -> int:
+    """Return the configured or scenario-defined coin count."""
+    coins_per_round = configuration.get("coins_per_round")
+
+    if coins_per_round is None:
+        coins_per_round = SCENARIO_COIN_COUNTS.get(
+            configuration.get("scenario")
+        )
+
+    if not isinstance(coins_per_round, int) or coins_per_round <= 0:
+        raise ValueError(
+            "The experiment must define a positive 'coins_per_round' "
+            "or use a scenario with a known coin count."
+        )
+
+    return coins_per_round
+
 def resolve_result_file(
     experiment_directory: Path,
     relative_path,
@@ -251,6 +276,7 @@ def analyze_experiment_runs(
     """Analyze every indexed training and evaluation result file."""
     experiment_directory = experiment_file.resolve().parent
     agent_name = configuration["agent"]
+    coins_per_round = resolve_coins_per_round(configuration)
     analyzed_runs = []
 
     for run_number, run in enumerate(runs, start=1):
@@ -290,6 +316,7 @@ def analyze_experiment_runs(
             evaluation_metrics = analyze_evaluation_file(
                 evaluation_file,
                 agent_name,
+                coins_per_round,
             )
 
             analyzed_evaluations.append(

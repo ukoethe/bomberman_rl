@@ -4,7 +4,7 @@ from pathlib import Path
 from statistics import mean, pstdev
 
 AGENT_NAME = "q_learning_agent"
-COINS_PER_ROUND = 50
+DEFAULT_COINS_PER_ROUND = 50
 MAX_STEPS_PER_ROUND = 400
 DECISION_TIME_LIMIT_SECONDS = 0.5
 
@@ -22,15 +22,20 @@ def calculate_metrics(
     agent_statistics: dict,
     round_statistics: dict,
     agent_name: str = AGENT_NAME,
+    coins_per_round: int = DEFAULT_COINS_PER_ROUND,
 ) -> dict:
     """
     Calculate the central Task 1 evaluation metrics.
 
     :param agent_statistics: Aggregated statistics of the agent.
     :param round_statistics: Individual statistics of all rounds.
+    :param coins_per_round: Coins available in each evaluated round.
     :return: A dictionary containing the calculated metrics.
     """
-    coins_per_round = [
+    if not isinstance(coins_per_round, int) or coins_per_round <= 0:
+        raise ValueError("'coins_per_round' must be a positive integer.")
+
+    coins_collected_per_round = [
         round_data.get("coins", 0)
         for round_data in round_statistics.values()
     ]
@@ -43,7 +48,7 @@ def calculate_metrics(
     completed_round_steps = [
         round_data.get("steps", 0)
         for round_data in round_statistics.values()
-        if round_data.get("coins", 0) == COINS_PER_ROUND
+        if round_data.get("coins", 0) == coins_per_round
     ]
 
     coin_auc_per_round = []
@@ -68,7 +73,8 @@ def calculate_metrics(
                 calculate_coin_auc(
                     agent_round_data[
                         "coin_collection_steps"
-                    ]
+                    ],
+                    coins_per_round=coins_per_round,
                 )
             )
         else:
@@ -81,26 +87,28 @@ def calculate_metrics(
         else:
             decision_time_data_complete = False
 
-    number_of_rounds = len(coins_per_round)
+    number_of_rounds = len(coins_collected_per_round)
     total_coins = agent_statistics.get("coins", 0)
     total_steps = agent_statistics.get("steps", 0)
     invalid_actions = agent_statistics.get("invalid", 0)
     total_decision_time = agent_statistics.get("time", 0.0)
 
     if number_of_rounds > 0:
-        mean_coins = mean(coins_per_round)
-        coin_standard_deviation = pstdev(coins_per_round)
+        mean_coins = mean(coins_collected_per_round)
+        coin_standard_deviation = pstdev(
+            coins_collected_per_round
+        )
 
         completed_rounds = sum(
-            coins == COINS_PER_ROUND
-            for coins in coins_per_round
+            coins == coins_per_round
+            for coins in coins_collected_per_round
         )
 
         completion_rate = completed_rounds / number_of_rounds
 
         coin_collection_rate = (
             total_coins
-            / (COINS_PER_ROUND * number_of_rounds)
+            / (coins_per_round * number_of_rounds)
         )
 
         mean_steps_per_round = mean(steps_per_round)
@@ -176,6 +184,7 @@ def calculate_metrics(
 
     return {
         "rounds": number_of_rounds,
+        "coins_per_round_target": coins_per_round,
         "mean_coins_per_round": mean_coins,
         "coin_standard_deviation": coin_standard_deviation,
         "coin_collection_rate": coin_collection_rate,
@@ -197,6 +206,7 @@ def calculate_metrics(
 def analyze_evaluation_file(
     file_path: Path,
     agent_name: str = AGENT_NAME,
+    coins_per_round: int = DEFAULT_COINS_PER_ROUND,
 ) -> dict:
     """Load and analyze one evaluation statistics file."""
     results = load_results(file_path)
@@ -230,10 +240,12 @@ def analyze_evaluation_file(
         agent_statistics,
         round_statistics,
         agent_name,
+        coins_per_round,
     )
 
 def calculate_coin_auc(
     coin_collection_steps: list[int],
+    coins_per_round: int = DEFAULT_COINS_PER_ROUND,
 ) -> float:
     """
     Calculate the normalized area under the cumulative
@@ -244,10 +256,15 @@ def calculate_coin_auc(
 
     :param coin_collection_steps:
         Steps at which coins were collected.
+    :param coins_per_round:
+        Coins available in the round.
     :return:
         Normalized coin AUC between 0 and 1.
     """
-    if len(coin_collection_steps) > COINS_PER_ROUND:
+    if not isinstance(coins_per_round, int) or coins_per_round <= 0:
+        raise ValueError("'coins_per_round' must be a positive integer.")
+
+    if len(coin_collection_steps) > coins_per_round:
         raise ValueError(
             "More coin collection steps than available coins."
         )
@@ -271,7 +288,7 @@ def calculate_coin_auc(
     )
 
     maximum_coin_time = (
-        COINS_PER_ROUND * MAX_STEPS_PER_ROUND
+        coins_per_round * MAX_STEPS_PER_ROUND
     )
 
     return accumulated_coin_time / maximum_coin_time
@@ -338,6 +355,16 @@ def parse_arguments():
         help="JSON result file created with --save-stats.",
     )
 
+    parser.add_argument(
+        "--coins-per-round",
+        type=int,
+        default=DEFAULT_COINS_PER_ROUND,
+        help=(
+            "Number of coins available in each round "
+            f"(default: {DEFAULT_COINS_PER_ROUND})."
+        ),
+    )
+
     return parser.parse_args()
 
 def main():
@@ -345,7 +372,10 @@ def main():
     Load one result file and inspect its basic structure.
     """
     args = parse_arguments()
-    metrics = analyze_evaluation_file(args.result_file)
+    metrics = analyze_evaluation_file(
+        args.result_file,
+        coins_per_round=args.coins_per_round,
+    )
 
     print(f"Rounds: {metrics['rounds']}")
 

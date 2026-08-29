@@ -164,6 +164,12 @@ def validate_configuration(configuration: dict) -> None:
     require_non_empty_string(configuration, "feature_version")
     require_non_empty_string(configuration, "reward_version")
 
+    if "coins_per_round" in configuration:
+        require_positive_integer(
+            configuration,
+            "coins_per_round",
+        )
+
     learning_rate_version = configuration.get(
         "learning_rate_version"
     )
