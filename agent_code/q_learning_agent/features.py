@@ -25,6 +25,12 @@ class PotentialGuidanceContext:
         float | None,
         float | None,
     ]
+    shortest_path_mask: tuple[int, int, int, int] = (
+        0,
+        0,
+        0,
+        0,
+    )
 
 BASELINE_FEATURE_VERSION = "task1_baseline_v1"
 BFS_MASK_FEATURE_VERSION = "task1_bfs_mask_v1"
@@ -1062,6 +1068,7 @@ def bfs_potential_priority_features_v2(
                 hint_code=strong_potential_direction,
                 current_potential=current_potential,
                 direction_potentials=direction_potentials,
+                shortest_path_mask=shortest_path_mask,
             )
         )
 
